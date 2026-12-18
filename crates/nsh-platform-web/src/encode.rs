@@ -679,15 +679,21 @@ pub(crate) fn view_css(s: &ViewStyle) -> (String, Option<String>) {
     if !s.background_color.is_transparent() {
         let _ = write!(css, "background-color:{};", css_color(s.background_color));
     }
-    let radii: [f32; 4] = s
-        .corner_radius
-        .to_array()
-        .map(|r| r.unwrap_or(s.border_radius).0);
-    let radius = if radii.iter().any(|&r| r > 0.0) {
-        format!(
-            "border-radius:{}px {}px {}px {}px;",
-            radii[0], radii[1], radii[2], radii[3]
-        )
+    let radius = if s.has_rounded_corners() {
+        let corner = |(pt, fr): (Points, Percentage)| {
+            let (pt, fr) = (pt.0, fr.0);
+            if pt <= 0.0 && fr <= 0.0 {
+                "0px".to_owned()
+            } else if fr <= 0.0 {
+                format!("{pt}px")
+            } else if pt <= 0.0 {
+                format!("{}%", fr * 100.0)
+            } else {
+                format!("calc({pt}px + {}%)", fr * 100.0)
+            }
+        };
+        let [tl, tr, br, bl] = s.corner_specs().to_array().map(corner);
+        format!("border-radius:{tl} {tr} {br} {bl};")
     } else {
         String::new()
     };
@@ -1448,8 +1454,9 @@ pub(crate) fn encode(out: &mut Out, item: &MountItem) {
                 out.str(css_transform(&style.transform, |_| None).trim_end());
             }
             // `borderCurve: "continuous"`: `nsh.js`'s `placeCorners` draws
-            // them, by the frame too.
-            if style.continuous_corners {
+            // them, by the frame too. Percentage corners stay with CSS
+            // `border-radius`.
+            if style.continuous_corners && !style.has_percentage_radii() {
                 let radii = style.corner_radius.to_array();
                 let [a, b, c, d] = radii.map(|r| r.unwrap_or(style.border_radius).0);
                 out.num(a).num(b).num(c).num(d);
@@ -2545,6 +2552,35 @@ mod tests {
             .set("clipPath", nsh_core::StyleValue::Str("none"))
             .unwrap();
         assert!(!view_css(&style.view).0.contains("clip-path:inset"));
+    }
+
+    #[test]
+    fn percentage_and_mixed_border_radius_are_css() {
+        let mut style = nsh_core::Style::default();
+        style
+            .set("borderRadius", nsh_core::StyleValue::Str("50%"))
+            .unwrap();
+        let (css, _) = view_css(&style.view);
+        assert!(css.contains("border-radius:50% 50% 50% 50%;"), "{css}");
+
+        style
+            .set("borderTopLeftRadius", nsh_core::StyleValue::Number(8.0))
+            .unwrap();
+        let (css, _) = view_css(&style.view);
+        assert!(css.contains("border-radius:8px 50% 50% 50%;"), "{css}");
+
+        // A transition between 12pt and 50% leaves a point and a fraction:
+        // the corner is the sum.
+        let mut style = nsh_core::Style::default();
+        style.view.border_radius = Points(6.0);
+        style.view.border_radius_fraction = Percentage(0.25);
+        let (css, _) = view_css(&style.view);
+        assert!(
+            css.contains(
+                "border-radius:calc(6px + 25%) calc(6px + 25%) calc(6px + 25%) calc(6px + 25%);"
+            ),
+            "{css}"
+        );
     }
 
     #[test]

@@ -1490,6 +1490,7 @@ final class Mounter {
         View v = views.get(id);
         int background = b.getInt();
         float[] radii = {b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat()};
+        float[] radiiFractions = {b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat()};
         boolean continuous = b.getInt() != 0;
         float[] borderWidths = {b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat()};
         int[] borderColors = {b.getInt(), b.getInt(), b.getInt(), b.getInt()};
@@ -1535,6 +1536,7 @@ final class Mounter {
         if (decor != null) {
             for (int i = 0; i < 4; i++) {
                 decor.radii[i] = radii[i] * density;
+                decor.radiiFractions[i] = radiiFractions[i];
                 decor.borderWidths[i] = Decor.snapWidth(borderWidths[i] * density);
                 decor.borderColors[i] = borderColors[i];
             }
@@ -1600,6 +1602,7 @@ final class Mounter {
         final int fill;
         final int[] borderColors = new int[4];
         final float[] radii = new float[4];
+        final float[] radiiFractions = new float[4];
         final float[] borderWidths = new float[4];
         /** The clip path on screen (mid-transition included), or null. */
         final float[] clipPath;
@@ -1611,6 +1614,7 @@ final class Mounter {
             if (decor != null) {
                 System.arraycopy(decor.borderColors, 0, borderColors, 0, 4);
                 System.arraycopy(decor.radii, 0, radii, 0, 4);
+                System.arraycopy(decor.radiiFractions, 0, radiiFractions, 0, 4);
                 System.arraycopy(decor.borderWidths, 0, borderWidths, 0, 4);
             }
             // Mid-transition values are on the view already.
@@ -1651,6 +1655,7 @@ final class Mounter {
         final int fill = decor != null ? decor.fill : 0;
         final int[] borders = decor != null ? decor.borderColors.clone() : new int[4];
         final float[] radii = decor != null ? decor.radii.clone() : new float[4];
+        final float[] radiiFractions = decor != null ? decor.radiiFractions.clone() : new float[4];
         final float[] widths = decor != null ? decor.borderWidths.clone() : new float[4];
         final int props = fx.transitionProps;
         boolean colors = (props & 1) != 0, opacity = (props & 2) != 0, transform = (props & 4) != 0, shape = (props & 16) != 0;
@@ -1675,7 +1680,8 @@ final class Mounter {
                 }
                 if (shape) {
                     for (int i = 0; i < 4; i++) {
-                        decor.radii[i] = from.radii[i] + (radii[i] - from.radii[i]) * t;
+                        decor.radii[i] = Math.max(0, from.radii[i] + (radii[i] - from.radii[i]) * t);
+                        decor.radiiFractions[i] = Math.max(0, from.radiiFractions[i] + (radiiFractions[i] - from.radiiFractions[i]) * t);
                         decor.borderWidths[i] = Decor.snapWidth(from.borderWidths[i] + (widths[i] - from.borderWidths[i]) * t);
                     }
                     // Same as above: the ripple's cached mask must follow the

@@ -471,7 +471,6 @@ impl Decor {
         let size = CGSize::new(shape.size.0 as CGFloat, shape.size.1 as CGFloat);
         let (w, h) = shape.size;
         let local = CGRect::new(CGPoint::ZERO, size);
-        let raw = style.radii();
         let radii = shape.radii;
         let borders = s.borders();
         let glass_layer = view.glass_layer();
@@ -487,8 +486,13 @@ impl Decor {
         // Corners sharing one radius are drawn by the layer itself. Scroll
         // views always do so (a mask on their container would scroll): the
         // largest radius stands in for the others.
-        let shared = shared(&raw).or_else(|| {
-            (kind == Kind::Scroll).then(|| raw.to_array().into_iter().fold(0.0, |m, r| r.0.max(m)))
+        let shared = shared(&radii).or_else(|| {
+            (kind == Kind::Scroll).then(|| {
+                radii
+                    .to_array()
+                    .into_iter()
+                    .fold(0.0f32, |m, r| m.max(r.width.0.min(r.height.0)))
+            })
         });
 
         // Text draws into the layer's own contents, below every sublayer:
@@ -507,7 +511,7 @@ impl Decor {
             && style.background_color.0 & 0xff == 0xff
             && s.anim().background.is_none();
         let fill = (shared.is_none()
-            || (raw.continuous && stroke)
+            || (radii.continuous && stroke)
             || crate::visual::has_backdrop(style)
             || covers_shadows)
             && kind != Kind::Text;
@@ -522,7 +526,7 @@ impl Decor {
         // Continuous corners need about 1.53 times their radius of straight
         // edge; past that Core Animation draws them with stray edges (in
         // process renderings): a circle or a pill is circular anyway.
-        let continuous = raw.continuous && (r as f32) * 1.528 <= half;
+        let continuous = radii.continuous && (r as f32) * 1.528 <= half;
         set_corners(layer, r, continuous);
 
         // Background.
@@ -838,7 +842,7 @@ fn side_stroke(
     width: f32,
 ) -> CFRetained<CGMutablePath> {
     let half = width as CGFloat / 2.0;
-    if radii.to_array().iter().any(|r| r.0 > 0.0) {
+    if !radii.is_zero() {
         return rounded(inset(rect, half), radii.inset(px(width / 2.0)));
     }
     let (w, h) = (rect.size.width, rect.size.height);
@@ -1008,7 +1012,8 @@ pub(crate) fn bare(s: &ViewState) -> bool {
 /// ([`box_paint`]). Borders, shadows, gradients and the rest need its view.
 pub(crate) fn boxable(s: &ViewState) -> bool {
     let style = s.style();
-    shared(&style.radii()).is_some()
+    !style.has_percentage_radii()
+        && shared(&style.radii()).is_some()
         && !s.borders().is_visible()
         && style.outline.width.0 <= 0.0
         && style.effects.is_none()
@@ -1028,13 +1033,13 @@ pub(crate) fn boxable(s: &ViewState) -> bool {
 /// [`Decor::shape`] sets them on a view's own layer.
 pub(crate) fn box_paint(s: &ViewState, w: f32, h: f32) -> BoxPaint {
     let style = s.style();
-    let raw = style.radii();
+    let fitted = style.radii_for(size(px(w), px(h)));
     let half = w.min(h).max(0.0) / 2.0;
-    let r = shared(&raw).map_or(0.0, |r| r.min(half).max(0.0));
+    let r = shared(&fitted).map_or(0.0, |r| r.min(half).max(0.0));
     BoxPaint {
         background: style.background_color,
         radius: r,
-        continuous: raw.continuous && r * 1.528 <= half,
+        continuous: fitted.continuous && r * 1.528 <= half,
     }
 }
 
@@ -1067,7 +1072,7 @@ fn shape_of(s: &ViewState, kind: Kind) -> Shape {
         kind,
         size: (w, h),
         opaque: crate::visual::opaque_background(s.background(), style, kind == Kind::Text),
-        radii: style.radii().fit(size(px(w), px(h))),
+        radii: style.radii_for(size(px(w), px(h))),
         clips: s.clips(),
         widths: borders.widths,
         border_style: borders.style,
@@ -1186,7 +1191,9 @@ pub(crate) fn inset(rect: CGRect, d: CGFloat) -> CGRect {
 /// corners are elliptical where the adjacent sides differ.
 fn ring_path(rect: CGRect, radii: CornerRadii, widths: [CGFloat; 4]) -> CFRetained<CGMutablePath> {
     let [top, right, bottom, left] = widths;
-    let [tl, tr, br, bl] = radii.to_array().map(|r| r.0 as CGFloat);
+    let outer_corners = radii
+        .to_array()
+        .map(|r| (r.width.0 as CGFloat, r.height.0 as CGFloat));
     let inner = CGRect::new(
         CGPoint::new(rect.origin.x + left, rect.origin.y + top),
         CGSize::new(
@@ -1201,7 +1208,7 @@ fn ring_path(rect: CGRect, radii: CornerRadii, widths: [CGFloat; 4]) -> CFRetain
     // concentric rectangles share collinear edges on 0-width sides, which Core
     // Animation's Metal rasterizer antialiases into a 1px seam across cells at
     // fractional scroll offsets.
-    if tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0 {
+    if radii.is_zero() {
         let path = CGMutablePath::new();
         let (x0, y0, w, h) = (
             rect.origin.x,
@@ -1228,24 +1235,24 @@ fn ring_path(rect: CGRect, radii: CornerRadii, widths: [CGFloat; 4]) -> CFRetain
         return path;
     }
     // (horizontal, vertical) radii of each inner corner.
-    let corner = |r: CGFloat, h: CGFloat, v: CGFloat| ((r - h).max(0.0), (r - v).max(0.0));
-    let corners = [
-        corner(tl, left, top),
-        corner(tr, right, top),
-        corner(br, right, bottom),
-        corner(bl, left, bottom),
-    ];
+    let inner_radii = radii.inset_edges(Edges {
+        top: px(top as f32),
+        right: px(right as f32),
+        bottom: px(bottom as f32),
+        left: px(left as f32),
+    });
+    let corners = inner_radii
+        .to_array()
+        .map(|c| (c.width.0 as CGFloat, c.height.0 as CGFloat));
     // One open flat edge opposite rounded corners (e.g. a closing cell with
     // `border-x border-b rounded-b`, or a header with `border-x border-t rounded-t`):
     // join the outer clockwise U and the inner counterclockwise U into one
     // closed U-polygon so no segment crosses the open span.
-    if let Some(open) = open_u_side(widths, [tl, tr, br, bl]) {
-        let outer_corners = [tl, tr, br, bl].map(|r| (r, r));
-        if let Some(path) =
+    if let Some(open) = open_u_side(widths, outer_corners)
+        && let Some(path) =
             joined_u_path(rect, outer_corners, inner, corners, radii.continuous, open)
-        {
-            return path;
-        }
+    {
+        return path;
     }
     let path = rounded(rect, radii);
     add_outline(&path, inner, corners, radii.continuous, false);
@@ -1254,24 +1261,25 @@ fn ring_path(rect: CGRect, radii: CornerRadii, widths: [CGFloat; 4]) -> CFRetain
 
 /// Returns the index `0..4` (`top`, `right`, `bottom`, `left`) when that side
 /// and its two corners are zero while the other three sides have positive width.
-fn open_u_side(widths: [CGFloat; 4], radii: [CGFloat; 4]) -> Option<usize> {
+fn open_u_side(widths: [CGFloat; 4], radii: [(CGFloat, CGFloat); 4]) -> Option<usize> {
     let [top, right, bottom, left] = widths;
     let [tl, tr, br, bl] = radii;
+    let rounded = |r: (CGFloat, CGFloat)| r.0 > 0.0 && r.1 > 0.0;
     let candidates = [
         (
-            top <= 0.0 && tl <= 0.0 && tr <= 0.0,
+            top <= 0.0 && !rounded(tl) && !rounded(tr),
             right > 0.0 && bottom > 0.0 && left > 0.0,
         ),
         (
-            right <= 0.0 && tr <= 0.0 && br <= 0.0,
+            right <= 0.0 && !rounded(tr) && !rounded(br),
             bottom > 0.0 && left > 0.0 && top > 0.0,
         ),
         (
-            bottom <= 0.0 && br <= 0.0 && bl <= 0.0,
+            bottom <= 0.0 && !rounded(br) && !rounded(bl),
             left > 0.0 && top > 0.0 && right > 0.0,
         ),
         (
-            left <= 0.0 && bl <= 0.0 && tl <= 0.0,
+            left <= 0.0 && !rounded(bl) && !rounded(tl),
             top > 0.0 && right > 0.0 && bottom > 0.0,
         ),
     ];
@@ -1403,7 +1411,9 @@ pub(crate) fn rounded(rect: CGRect, radii: CornerRadii) -> CFRetained<CGMutableP
 /// Adds a rectangle with the corners `radii` to `path`, counterclockwise
 /// with `reverse` (a hole under the non-zero rule).
 pub(crate) fn add_rounded(path: &CGMutablePath, rect: CGRect, radii: CornerRadii, reverse: bool) {
-    let corners = radii.to_array().map(|r| (r.0 as CGFloat, r.0 as CGFloat));
+    let corners = radii
+        .to_array()
+        .map(|r| (r.width.0 as CGFloat, r.height.0 as CGFloat));
     add_outline(path, rect, corners, radii.continuous, reverse);
 }
 
@@ -1464,7 +1474,7 @@ fn add_outline(
 /// screenshots) ignore `maskedCorners` and round every corner.
 pub(crate) fn shared(radii: &CornerRadii) -> Option<f32> {
     let [a, b, c, d] = radii.to_array();
-    (a == b && b == c && c == d).then_some(a.0)
+    (a == b && b == c && c == d && a.width == a.height).then_some(a.width.0)
 }
 
 /// Sets the corners of a layer that draws them itself: `r` on each,
@@ -1719,10 +1729,10 @@ mod tests {
                 (
                     [0.0, 2.0, 2.0, 2.0],
                     CornerRadii {
-                        top_left: px(0.0),
-                        top_right: px(0.0),
-                        bottom_right: r,
-                        bottom_left: r,
+                        top_left: nsh_core::Size::new(px(0.0), px(0.0)),
+                        top_right: nsh_core::Size::new(px(0.0), px(0.0)),
+                        bottom_right: nsh_core::Size::new(r, r),
+                        bottom_left: nsh_core::Size::new(r, r),
                         continuous,
                     },
                     0usize,
@@ -1731,10 +1741,10 @@ mod tests {
                 (
                     [2.0, 0.0, 2.0, 2.0],
                     CornerRadii {
-                        top_left: r,
-                        top_right: px(0.0),
-                        bottom_right: px(0.0),
-                        bottom_left: r,
+                        top_left: nsh_core::Size::new(r, r),
+                        top_right: nsh_core::Size::new(px(0.0), px(0.0)),
+                        bottom_right: nsh_core::Size::new(px(0.0), px(0.0)),
+                        bottom_left: nsh_core::Size::new(r, r),
                         continuous,
                     },
                     1,
@@ -1743,10 +1753,10 @@ mod tests {
                 (
                     [2.0, 2.0, 0.0, 2.0],
                     CornerRadii {
-                        top_left: r,
-                        top_right: r,
-                        bottom_right: px(0.0),
-                        bottom_left: px(0.0),
+                        top_left: nsh_core::Size::new(r, r),
+                        top_right: nsh_core::Size::new(r, r),
+                        bottom_right: nsh_core::Size::new(px(0.0), px(0.0)),
+                        bottom_left: nsh_core::Size::new(px(0.0), px(0.0)),
                         continuous,
                     },
                     2,
@@ -1755,10 +1765,10 @@ mod tests {
                 (
                     [2.0, 2.0, 2.0, 0.0],
                     CornerRadii {
-                        top_left: px(0.0),
-                        top_right: r,
-                        bottom_right: r,
-                        bottom_left: px(0.0),
+                        top_left: nsh_core::Size::new(px(0.0), px(0.0)),
+                        top_right: nsh_core::Size::new(r, r),
+                        bottom_right: nsh_core::Size::new(r, r),
+                        bottom_left: nsh_core::Size::new(px(0.0), px(0.0)),
                         continuous,
                     },
                     3,
@@ -1810,5 +1820,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn elliptical_radii_use_shape_paths() {
+        use objc2_core_graphics::CGPath;
+        let rect = CGRect::new(CGPoint::ZERO, CGSize::new(120.0, 80.0));
+        let c = nsh_core::Size::new(px(30.0), px(10.0));
+        let radii = CornerRadii::elliptical(nsh_core::Corners {
+            top_left: c,
+            top_right: c,
+            bottom_right: c,
+            bottom_left: c,
+        });
+        // A layer's cornerRadius cannot draw an ellipse: it must use a shape.
+        assert_eq!(shared(&radii), None);
+        let path = rounded(rect, radii);
+        let bounds = CGPath::bounding_box(Some(&path));
+        assert!((bounds.origin.x - rect.origin.x).abs() < 1e-4);
+        assert!((bounds.origin.y - rect.origin.y).abs() < 1e-4);
+        assert!((bounds.size.width - rect.size.width).abs() < 1e-4);
+        assert!((bounds.size.height - rect.size.height).abs() < 1e-4);
+        // The top-right arc ends 10pt down the right edge, not 30pt: the
+        // corner is elliptical.
+        let chords = path_chords(&path);
+        assert!(
+            chords.iter().any(|&(_, (x, y))| {
+                (x - rect.size.width).abs() < 1e-3 && (y - 10.0).abs() < 1e-3
+            }),
+            "{chords:?}"
+        );
+        // The border ring builds inner elliptical corners without
+        // crossing or losing finite coordinates.
+        let ring = ring_path(rect, radii, [2.0, 2.0, 2.0, 2.0]);
+        let chords = path_chords(&ring);
+        assert!(!chords.is_empty());
+        assert!(chords.iter().all(|&((ax, ay), (bx, by))| {
+            ax.is_finite() && ay.is_finite() && bx.is_finite() && by.is_finite()
+        }));
+        let bounds = CGPath::bounding_box(Some(&ring));
+        assert!((bounds.origin.x - rect.origin.x).abs() < 1e-4);
+        assert!((bounds.origin.y - rect.origin.y).abs() < 1e-4);
+        assert!((bounds.size.width - rect.size.width).abs() < 1e-4);
+        assert!((bounds.size.height - rect.size.height).abs() < 1e-4);
     }
 }

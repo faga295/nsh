@@ -7465,7 +7465,7 @@ fn viewport_size(size: CGSize) -> Size<Points> {
 /// The backdrop color and whether a finite native animation temporarily blocks it.
 fn backdrop_color(slot: &Slot, viewport: CGSize, animator: &Animator) -> (Option<Color>, bool) {
     let view = slot.native.view();
-    if !slot.style.radii().is_zero()
+    if slot.style.has_rounded_corners()
         || slot.style.clip_path().is_some()
         || slot
             .style

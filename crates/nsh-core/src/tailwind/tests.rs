@@ -2308,6 +2308,105 @@ fn named_steps_read_their_tokens() {
     );
 }
 
+#[test]
+fn percentage_radius_utilities() {
+    use crate::geometry::percentage;
+    let theme = themed();
+    for (class, expected) in [
+        ("rounded-[50%]", 0.5),
+        ("rounded-[25%]", 0.25),
+        ("rounded-[12.5%]", 0.125),
+        ("rounded-[percentage:50%]", 0.5),
+    ] {
+        let s = styled_in(&theme, class);
+        assert_eq!(s.view.border_radius, px(0.0), "{class}");
+        assert_eq!(
+            s.view.border_radius_fraction,
+            percentage(expected),
+            "{class}"
+        );
+        assert_eq!(
+            s.view.corner_specs().top_left,
+            (px(0.0), percentage(expected)),
+            "{class}"
+        );
+    }
+    let s = styled_in(&theme, "rounded-[length:12px]");
+    assert_eq!(s.view.border_radius, px(12.0));
+    assert_eq!(s.view.border_radius_fraction, percentage(0.0));
+
+    let s = styled_in(&theme, "rounded-t-[50%]");
+    assert_eq!(
+        s.view.corner_radius_fraction.top_left,
+        Some(percentage(0.5))
+    );
+    assert_eq!(
+        s.view.corner_radius_fraction.top_right,
+        Some(percentage(0.5))
+    );
+    assert_eq!(s.view.corner_radius_fraction.bottom_right, None);
+    assert_eq!(s.view.corner_radius_fraction.bottom_left, None);
+    let s = styled_in(&theme, "rounded-tl-[25%]");
+    assert_eq!(s.view.corner_radius.top_left, Some(px(0.0)));
+    assert_eq!(
+        s.view.corner_radius_fraction.top_left,
+        Some(percentage(0.25))
+    );
+    assert_eq!(s.view.corner_radius_fraction.top_right, None);
+    let s = styled_in(&theme, "rounded-ss-[50%]");
+    assert_eq!(s.logical.radius[0], Some(px(0.0)));
+    assert_eq!(s.logical.radius_fraction[0], Some(percentage(0.5)));
+    assert_eq!(s.logical.radius[1], None);
+    assert_eq!(s.logical.radius_fraction[1], None);
+
+    for class in [
+        "rounded-t-[50%]",
+        "rounded-r-[50%]",
+        "rounded-b-[50%]",
+        "rounded-l-[50%]",
+        "rounded-s-[50%]",
+        "rounded-e-[50%]",
+        "rounded-tl-[50%]",
+        "rounded-tr-[50%]",
+        "rounded-br-[50%]",
+        "rounded-bl-[50%]",
+        "rounded-ss-[50%]",
+        "rounded-se-[50%]",
+        "rounded-ee-[50%]",
+        "rounded-es-[50%]",
+    ] {
+        let list = parse(&theme, class);
+        assert!(list.unknown().is_empty(), "{class}: {:?}", list.unknown());
+        let s = styled_in(&theme, class);
+        let half = Some(percentage(0.5));
+        assert!(
+            s.view.corner_radius_fraction.to_array().contains(&half)
+                || s.logical.radius_fraction.contains(&half),
+            "{class}"
+        );
+    }
+
+    for bad in [
+        "rounded-[-50%]",
+        "rounded-[-4px]",
+        "rounded-[percentage:-50%]",
+        "rounded-[length:-4px]",
+    ] {
+        assert!(
+            !parse(&theme, bad).unknown().is_empty(),
+            "{bad} is no Tailwind class (or no valid CSS)"
+        );
+    }
+
+    let s = styled_in(&theme, "rounded-full");
+    assert_eq!(s.view.border_radius, px(9999.0));
+    assert_eq!(s.view.border_radius_fraction, percentage(0.0));
+    assert_eq!(
+        s.view.corner_specs().top_left,
+        (px(9999.0), percentage(0.0))
+    );
+}
+
 /// `text-<step>` takes its line height from `text-<step>--line-height`, as
 /// Tailwind 4's `--text-*--line-height`: a length when written with a unit,
 /// a multiple of the size when written without. A modifier or `leading-*`

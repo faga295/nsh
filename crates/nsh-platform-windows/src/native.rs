@@ -80,11 +80,13 @@ use windows::{
                 CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_AND, SetWindowRgn,
             },
         },
-        UI::Input::KeyboardAndMouse::{GetFocus, SetFocus},
-        UI::WindowsAndMessaging::{
-            GWL_STYLE, GetWindowLongPtrW, HWND_TOP, IsChild, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER,
-            SWP_SHOWWINDOW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_CHILD,
-            WS_CLIPSIBLINGS, WS_POPUP,
+        UI::{
+            Input::KeyboardAndMouse::{GetFocus, SetFocus},
+            WindowsAndMessaging::{
+                GWL_STYLE, GetWindowLongPtrW, HWND_TOP, IsChild, SW_HIDE, SWP_NOACTIVATE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SetParent, SetWindowLongPtrW, SetWindowPos,
+                ShowWindow, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
+            },
         },
     },
     core::Interface,
@@ -1471,8 +1473,8 @@ fn clip(surface: &Surface, owner: HWND, view: &NshView, rect: RECT) -> Option<(R
         if s.clips() {
             s.radii()
                 .to_array()
-                .map(|r| r.0)
                 .into_iter()
+                .map(|r| r.width.0.max(r.height.0))
                 .fold(0.0f32, f32::max)
         } else {
             0.0

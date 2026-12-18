@@ -3284,7 +3284,7 @@ const report = (v) => text(String(v));
         );
         assert_eq!(style.text.shadow_radius.map(|r| r.0), Some(4.0));
         assert_eq!(
-            style.view.radii().to_array().map(|r| r.0),
+            style.view.radii().to_array().map(|r| r.width.0),
             [12.0, 12.0, 12.0, 0.0]
         );
     }

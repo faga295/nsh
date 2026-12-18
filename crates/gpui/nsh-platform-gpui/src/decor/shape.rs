@@ -8,7 +8,7 @@
 //! views) is filled as paths of these polygons, in the view's coordinates
 //! and mapped point by point.
 
-use nsh_core::Points;
+use nsh_core::{CornerRadii, Edges, Points};
 
 use crate::geom::rect;
 
@@ -23,12 +23,20 @@ pub(crate) type Corners = [(f32, f32); 4];
 const TOLERANCE: f32 = 0.2;
 
 /// Circular corners.
+#[cfg(test)]
 pub(crate) fn circular(radii: [f32; 4]) -> Corners {
     radii.map(|r| (r, r))
 }
 
+/// The horizontal and vertical radii of `radii`, clockwise from the top
+/// left.
+pub(crate) fn from_radii(radii: CornerRadii) -> Corners {
+    radii.to_array().map(|r| (r.width.0, r.height.0))
+}
+
 /// A corner radius `d` points further out (CSS: only rounded corners grow;
 /// shrinking stops at square).
+#[cfg(test)]
 pub(crate) fn grown(r: f32, d: f32) -> f32 {
     if r > 0.0 { (r + d).max(0.0) } else { 0.0 }
 }
@@ -40,7 +48,7 @@ pub(crate) fn grown(r: f32, d: f32) -> f32 {
 pub(crate) fn padding_box(
     w: f32,
     h: f32,
-    radii: [f32; 4],
+    radii: CornerRadii,
     widths: [f32; 4],
 ) -> (nsh_core::Bounds<Points>, Corners) {
     let [top, right, bottom, left] = widths;
@@ -50,16 +58,13 @@ pub(crate) fn padding_box(
         (w - left - right).max(0.0),
         (h - top - bottom).max(0.0),
     );
-    let c = |r: f32, x: f32, y: f32| ((r - x).max(0.0), (r - y).max(0.0));
-    (
-        r,
-        [
-            c(radii[0], left, top),
-            c(radii[1], right, top),
-            c(radii[2], right, bottom),
-            c(radii[3], left, bottom),
-        ],
-    )
+    let inner = radii.inset_edges(Edges {
+        top: Points(top),
+        right: Points(right),
+        bottom: Points(bottom),
+        left: Points(left),
+    });
+    (r, from_radii(inner))
 }
 
 /// `c` scaled down as CSS does when adjacent corners overlap on a `w` x
@@ -358,8 +363,8 @@ pub(crate) fn circle(c: Pt, r: f32, px: f32) -> Vec<Pt> {
 
 /// The ring between a `w` x `h` box with corners `radii` and its padding
 /// box inside the borders `widths`: two contours, filled even-odd.
-pub(crate) fn ring(w: f32, h: f32, radii: [f32; 4], widths: [f32; 4], px: f32) -> Vec<Vec<Pt>> {
-    let mut out = vec![rounded(rect(0.0, 0.0, w, h), circular(radii), px)];
+pub(crate) fn ring(w: f32, h: f32, radii: CornerRadii, widths: [f32; 4], px: f32) -> Vec<Vec<Pt>> {
+    let mut out = vec![rounded(rect(0.0, 0.0, w, h), from_radii(radii), px)];
     let (inner, corners) = padding_box(w, h, radii, widths);
     if inner.size.width.0 > 0.0 && inner.size.height.0 > 0.0 {
         out.push(rounded(inner, corners, px));
@@ -408,15 +413,20 @@ mod tests {
     #[test]
     fn padding_box_corners() {
         // Uniform 2 pt borders inside 10 pt corners: 8 pt inner corners.
-        let (r, c) = padding_box(100.0, 50.0, [10.0; 4], [2.0; 4]);
+        let (r, c) = padding_box(100.0, 50.0, CornerRadii::all(Points(10.0)), [2.0; 4]);
         assert_eq!(
             (r.origin.x.0, r.origin.y.0, r.size.width.0, r.size.height.0),
             (2.0, 2.0, 96.0, 46.0)
         );
         assert_eq!(c[0], (8.0, 8.0));
         // Differing borders make elliptical corners, square past the radius.
-        let (_, c) = padding_box(100.0, 50.0, [6.0, 0.0, 1.0, 0.0], [6.0, 2.0, 4.0, 1.0]);
-        assert_eq!(c[0], (5.0, 0.0));
+        let (_, c) = padding_box(
+            100.0,
+            50.0,
+            CornerRadii::circular([6.0, 0.0, 1.0, 0.0].map(Points).into()),
+            [6.0, 2.0, 4.0, 1.0],
+        );
+        assert_eq!(c[0], (0.0, 0.0));
         assert_eq!(c[1], (0.0, 0.0));
         assert_eq!(c[2], (0.0, 0.0));
     }
@@ -526,7 +536,7 @@ mod tests {
 
     #[test]
     fn rings_and_sides() {
-        let r = ring(100.0, 50.0, [10.0; 4], [2.0; 4], 1.0);
+        let r = ring(100.0, 50.0, CornerRadii::all(Points(10.0)), [2.0; 4], 1.0);
         assert_eq!(r.len(), 2);
         let ring_area = area(&r[0]) - area(&r[1]);
         // The middle line's length (straight sides and a circle of radius
@@ -541,5 +551,20 @@ mod tests {
         // The triangles of a side cover its part.
         let tris = side_triangles(&q[0]);
         assert!(close(area(&tris[0]) + area(&tris[1]), area(&q[0])));
+    }
+
+    #[test]
+    fn percentage_radii_make_elliptical_corners() {
+        let mut style = nsh_core::ViewStyle::default();
+        style.border_radius_fraction = nsh_core::geometry::percentage(0.5);
+        let radii = style.radii_for(nsh_core::geometry::size(Points(200.0), Points(100.0)));
+        let p = rounded(rect(0.0, 0.0, 200.0, 100.0), from_radii(radii), 2.0);
+        for expected in [(100.0, 0.0), (200.0, 50.0), (100.0, 100.0), (0.0, 50.0)] {
+            assert!(
+                p.iter()
+                    .any(|&q| close(q.0, expected.0) && close(q.1, expected.1)),
+                "missing {expected:?} in {p:?}"
+            );
+        }
     }
 }

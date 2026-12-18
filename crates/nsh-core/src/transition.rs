@@ -1151,7 +1151,9 @@ fn differs(a: &ViewStyle, b: &ViewStyle, props: TransitionProps) -> bool {
         })
         || (props.has(TransitionProps::SHAPE)
             && (a.border_radius != b.border_radius
+                || a.border_radius_fraction != b.border_radius_fraction
                 || a.corner_radius != b.corner_radius
+                || a.corner_radius_fraction != b.corner_radius_fraction
                 || a.borders.widths != b.borders.widths
                 || a.outline.width != b.outline.width))
 }
@@ -1226,17 +1228,31 @@ fn lerp_style(
     }
     if props.has(TransitionProps::SHAPE) {
         out.border_radius = lerp_points(from.border_radius, to.border_radius, t).max(Points::ZERO);
+        out.border_radius_fraction = Percentage(
+            lerp(
+                from.border_radius_fraction.0,
+                to.border_radius_fraction.0,
+                t,
+            )
+            .max(0.0),
+        );
         let (ca, cb) = (from.corner_radius.to_array(), to.corner_radius.to_array());
-        out.corner_radius = Corners::from(std::array::from_fn(|i| match (ca[i], cb[i]) {
-            (None, None) => None,
-            (a, b) => Some(
-                lerp_points(
-                    a.unwrap_or(from.border_radius),
-                    b.unwrap_or(to.border_radius),
-                    t,
-                )
-                .max(Points::ZERO),
-            ),
+        let (fa, fb) = (
+            from.corner_radius_fraction.to_array(),
+            to.corner_radius_fraction.to_array(),
+        );
+        let (sa, sb) = (from.corner_specs().to_array(), to.corner_specs().to_array());
+        out.corner_radius = Corners::from(std::array::from_fn(|i| {
+            match (ca[i], cb[i], fa[i], fb[i]) {
+                (None, None, None, None) => None,
+                _ => Some(lerp_points(sa[i].0, sb[i].0, t).max(Points::ZERO)),
+            }
+        }));
+        out.corner_radius_fraction = Corners::from(std::array::from_fn(|i| {
+            match (ca[i], cb[i], fa[i], fb[i]) {
+                (None, None, None, None) => None,
+                _ => Some(Percentage(lerp(sa[i].1.0, sb[i].1.0, t).max(0.0))),
+            }
         }));
         let (wa, wb) = (from.borders.widths.to_array(), to.borders.widths.to_array());
         out.borders.widths = Edges::from(std::array::from_fn(|i| {
@@ -1721,7 +1737,7 @@ mod tests {
                 size(Points(100.0), Points(50.0))
             )
         );
-        assert_eq!(radii.top_right, Points(12.0));
+        assert_eq!(radii.top_right, size(Points(12.0), Points(12.0)));
         let step = live.step(1200.0, &mut frame, &mut style);
         assert!(step.finished);
         assert_eq!(style.clip_path(), Some(&open));
@@ -1991,6 +2007,97 @@ mod tests {
             TransitionProps(TransitionProps::COLORS)
         ));
         assert!(!differs(&from, &to, TransitionProps(0)));
+    }
+
+    #[test]
+    fn percentage_radii_interpolate() {
+        let box_size = size(Points(200.0), Points(100.0));
+        // 0% -> 50%.
+        let from = ViewStyle::default();
+        let to = ViewStyle {
+            border_radius_fraction: Percentage(0.5),
+            ..ViewStyle::default()
+        };
+        assert!(differs(&from, &to, TransitionProps(TransitionProps::SHAPE)));
+        let mut out = to.clone();
+        lerp_style(
+            &mut out,
+            &from,
+            &to,
+            TransitionProps(TransitionProps::SHAPE),
+            0.5,
+        );
+        assert_eq!(out.border_radius_fraction, Percentage(0.25));
+        assert_eq!(
+            out.radii_for(box_size)
+                .to_array()
+                .map(|c| (c.width, c.height)),
+            [(Points(50.0), Points(25.0)); 4]
+        );
+
+        // 12pt -> 50%: at half, 6pt plus 25% of 200x100 = (56, 31).
+        let from = ViewStyle {
+            border_radius: Points(12.0),
+            ..ViewStyle::default()
+        };
+        let to = ViewStyle {
+            border_radius_fraction: Percentage(0.5),
+            ..ViewStyle::default()
+        };
+        let mut out = to.clone();
+        lerp_style(
+            &mut out,
+            &from,
+            &to,
+            TransitionProps(TransitionProps::SHAPE),
+            0.5,
+        );
+        assert_eq!(out.border_radius, Points(6.0));
+        assert_eq!(out.border_radius_fraction, Percentage(0.25));
+        assert_eq!(
+            out.radii_for(box_size)
+                .to_array()
+                .map(|c| (c.width, c.height)),
+            [(Points(56.0), Points(31.0)); 4]
+        );
+
+        // Per-corner 10pt -> the borderRadius 50% shorthand.
+        let mut from = ViewStyle::default();
+        from.corner_radius.top_left = Some(Points(10.0));
+        let to = ViewStyle {
+            border_radius_fraction: Percentage(0.5),
+            ..ViewStyle::default()
+        };
+        assert!(differs(&from, &to, TransitionProps(TransitionProps::SHAPE)));
+        let mut out = to.clone();
+        lerp_style(
+            &mut out,
+            &from,
+            &to,
+            TransitionProps(TransitionProps::SHAPE),
+            0.5,
+        );
+        assert_eq!(out.corner_radius.top_left, Some(Points(5.0)));
+        assert_eq!(out.corner_radius_fraction.top_left, Some(Percentage(0.25)));
+        assert_eq!(out.corner_radius.top_right, None);
+        assert_eq!(out.corner_radius_fraction.top_right, None);
+        let radii = out.radii_for(box_size);
+        assert_eq!(radii.top_left, size(Points(55.0), Points(30.0)));
+        assert_eq!(radii.top_right, size(Points(50.0), Points(25.0)));
+
+        // Corners unset on both sides stay unset.
+        let from = ViewStyle::default();
+        let to = ViewStyle::default();
+        let mut out = to.clone();
+        lerp_style(
+            &mut out,
+            &from,
+            &to,
+            TransitionProps(TransitionProps::SHAPE),
+            0.5,
+        );
+        assert_eq!(out.corner_radius.top_left, None);
+        assert_eq!(out.corner_radius_fraction.top_left, None);
     }
 
     #[test]

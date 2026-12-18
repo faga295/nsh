@@ -15,7 +15,7 @@
 use super::{Core, Key, Kind, NO_KEY, Positional, dirty, disabling_changes};
 use crate::{
     element::JsEvent,
-    geometry::{Corners, Points, Size},
+    geometry::{Corners, Percentage, Points, Size},
     mount::MountItem,
     ops::{Command, EventKind, EventPayload, NodeId, ResizeMode},
     platform::{Appearance, ColorScheme, InputModality},
@@ -1118,10 +1118,16 @@ impl<M: TextEngine> Core<M> {
         if node.rare().parent_corners {
             let (corners, continuous) = self.inner_corners(node.parent);
             style.corner_radius = Corners {
-                top_left: Some(corners.top_left),
-                top_right: Some(corners.top_right),
-                bottom_right: Some(corners.bottom_right),
-                bottom_left: Some(corners.bottom_left),
+                top_left: Some(corners.top_left.0),
+                top_right: Some(corners.top_right.0),
+                bottom_right: Some(corners.bottom_right.0),
+                bottom_left: Some(corners.bottom_left.0),
+            };
+            style.corner_radius_fraction = Corners {
+                top_left: Some(corners.top_left.1),
+                top_right: Some(corners.top_right.1),
+                bottom_right: Some(corners.bottom_right.1),
+                bottom_left: Some(corners.bottom_left.1),
             };
             style.continuous_corners = continuous;
         }
@@ -3295,23 +3301,16 @@ impl<M: TextEngine> Core<M> {
     /// The corners of what is inside `key`'s borders and padding: each of
     /// its radii less the wider of the insets beside it (CSS's content
     /// edge, with one radius a corner), so a box filling it clips as its
-    /// rounded border does. A view whose own corners follow its parent
-    /// ([`crate::Prop::ParentCorners`]) passes its parent's on.
-    fn inner_corners(&self, key: Key) -> (Corners<Points>, bool) {
+    /// rounded border does. Percentage candidates keep their fraction and
+    /// reduce only their fixed points. A view whose own corners follow its
+    /// parent ([`crate::Prop::ParentCorners`]) passes its parent's on.
+    fn inner_corners(&self, key: Key) -> (Corners<(Points, Percentage)>, bool) {
         let node = &self.nodes[key as usize];
         let view = &node.view_style;
         let (radii, continuous) = if node.rare().parent_corners && node.parent != NO_KEY {
             self.inner_corners(node.parent)
         } else {
-            let c = view.corner_radius;
-            let r = |r: Option<Points>| r.unwrap_or(view.border_radius);
-            let radii = Corners {
-                top_left: r(c.top_left),
-                top_right: r(c.top_right),
-                bottom_right: r(c.bottom_right),
-                bottom_left: r(c.bottom_left),
-            };
-            (radii, view.continuous_corners)
+            (view.corner_specs(), view.continuous_corners)
         };
         let len = |p: taffy::LengthPercentage| match p.into_raw().tag() {
             taffy::CompactLength::LENGTH_TAG => p.into_raw().value().max(0.0),
@@ -3331,7 +3330,19 @@ impl<M: TextEngine> Core<M> {
             side(w.bottom, |p| p.bottom),
             side(w.left, |p| p.left),
         );
-        let inner = |r: Points, a: f32, b: f32| Points((r.0 - a.max(b)).max(0.0));
+        let inner = |(points, fraction): (Points, Percentage), a: f32, b: f32| {
+            let inset = a.max(b);
+            let points = if fraction.0 > 0.0 {
+                if points > Points::ZERO {
+                    (points - Points(inset)).max(Points::ZERO)
+                } else {
+                    Points::ZERO
+                }
+            } else {
+                (points - Points(inset)).max(Points::ZERO)
+            };
+            (points, fraction)
+        };
         let corners = Corners {
             top_left: inner(radii.top_left, top, left),
             top_right: inner(radii.top_right, top, right),

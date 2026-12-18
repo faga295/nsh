@@ -50,7 +50,7 @@ pub(super) fn draw_panel(
     let reach = radii
         .to_array()
         .into_iter()
-        .map(|r| r.0)
+        .map(|r| r.width.0.max(r.height.0))
         .fold(0.0, f32::max)
         * (1.0 + nsh_core::shape::SMOOTHING as f32);
     if reach <= 0.0 || reach * 2.0 >= h.min(w) {

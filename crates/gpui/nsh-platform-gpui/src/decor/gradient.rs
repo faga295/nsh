@@ -21,12 +21,12 @@ use std::{cell::RefCell, hash::Hasher, sync::Arc};
 
 use gpui::RenderImage;
 use nsh_core::{
-    Color, Gradient, GradientKind, GradientSize,
+    Color, CornerRadii, Gradient, GradientKind, GradientSize,
     geometry::{Points, Radians, Size, deg},
 };
 use rustc_hash::{FxHashMap, FxHasher};
 
-use super::shape::{self, Pt, circular, clip_convex};
+use super::shape::{self, Pt, clip_convex};
 use crate::{
     geom::rect,
     render::{DrawCx, corners},
@@ -225,7 +225,7 @@ pub(crate) fn new_pass() {
 
 /// Draws gradient `g` over the view's `w` x `h` box with corner `radii`
 /// (current coordinates).
-pub(crate) fn draw(cx: &mut DrawCx<'_>, g: &Gradient, w: f32, h: f32, radii: [f32; 4]) {
+pub(crate) fn draw(cx: &mut DrawCx<'_>, g: &Gradient, w: f32, h: f32, radii: CornerRadii) {
     if g.stops.len() < 2 || w <= 0.0 || h <= 0.0 || cx.culled() {
         return;
     }
@@ -235,7 +235,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, g: &Gradient, w: f32, h: f32, radii: [f3
     };
     let ramp = Ramp::new(g, w, h, color);
     let geometry = Geometry::of(g.kind, w, h);
-    if cx.axis_aligned() {
+    if cx.axis_aligned() && radii.is_circular() && cx.rounded_clip_is_compatible() {
         draw_image(cx, &ramp, geometry, w, h, radii);
     } else {
         draw_bands(cx, &ramp, geometry, w, h, radii);
@@ -249,7 +249,7 @@ fn draw_image(
     geometry: Geometry,
     w: f32,
     h: f32,
-    radii: [f32; 4],
+    radii: CornerRadii,
 ) {
     let b = cx.rect(0.0, 0.0, w, h);
     let max = if ramp.repeating {
@@ -277,7 +277,8 @@ fn draw_image(
         cx.app.drop_image(old, Some(&mut *cx.window));
     }
     let k = cx.transform_scale();
-    let (visible, radii) = cx.clip_rounded(b, corners(radii, k));
+    let circular = radii.to_array().map(|r| r.width.0.min(r.height.0).max(0.0));
+    let (visible, radii) = cx.clip_rounded(b, corners(circular, k));
     cx.paint(|window, _| {
         if let Err(err) = window.paint_image(visible, b, radii, image, 0, false) {
             log::debug!("decor: gradient not drawn: {err}");
@@ -365,10 +366,10 @@ fn draw_bands(
     geometry: Geometry,
     w: f32,
     h: f32,
-    radii: [f32; 4],
+    radii: CornerRadii,
 ) {
     let px = cx.transform_scale() * cx.scale;
-    let shape = shape::rounded(rect(0.0, 0.0, w, h), circular(radii), px);
+    let shape = shape::rounded(rect(0.0, 0.0, w, h), shape::from_radii(radii), px);
     let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
     let ts = corners.map(|p| geometry.t(p));
     let (lo, hi) = ts

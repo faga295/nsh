@@ -310,9 +310,9 @@ impl ViewState {
     }
 
     /// The corner radii (top left, top right, bottom right, bottom left),
-    /// clamped as CSS clamps them to the box.
+    /// resolved and fitted to the box as CSS clamps them.
     pub(crate) fn radii(&self) -> nsh_core::CornerRadii {
-        self.style.radii().fit(self.frame.size)
+        self.style.radii_for(self.frame.size)
     }
 
     /// True if its children are clipped to its rounded bounds.

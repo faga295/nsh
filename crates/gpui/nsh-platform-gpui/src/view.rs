@@ -189,26 +189,9 @@ impl ViewState {
     }
 
     /// The corner radii (top left, top right, bottom right, bottom left),
-    /// clamped as CSS clamps them to the box.
-    pub(crate) fn radii(&self) -> [f32; 4] {
-        let s = &self.style;
-        let mut r: [f32; 4] = s
-            .corner_radius
-            .to_array()
-            .map(|r| r.unwrap_or(s.border_radius).0);
-        let (w, h) = (self.frame.size.width.0, self.frame.size.height.0);
-        let sums = [r[0] + r[1], r[1] + r[2], r[2] + r[3], r[3] + r[0]];
-        let lens = [w, h, w, h];
-        let f = sums
-            .iter()
-            .zip(lens)
-            .filter(|(s, _)| **s > 0.0)
-            .map(|(s, l)| l / s)
-            .fold(1.0f32, f32::min);
-        if f < 1.0 {
-            r.iter_mut().for_each(|v| *v *= f);
-        }
-        r
+    /// resolved and fitted to the box as CSS clips them.
+    pub(crate) fn radii(&self) -> nsh_core::CornerRadii {
+        self.style.radii_for(self.frame.size)
     }
 
     /// True if its children are clipped to its rounded bounds.

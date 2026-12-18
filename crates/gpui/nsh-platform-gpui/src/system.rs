@@ -83,8 +83,8 @@ use gpui::{
     WindowAppearance, px,
 };
 use nsh_core::{
-    Color, Command, AlertDialogRequest, DialogButtonStyle, EventKind, EventPayload, NodeId, PayloadValue,
-    Points, ROOT_ID,
+    AlertDialogRequest, Color, Command, CornerRadii, DialogButtonStyle, EventKind, EventPayload,
+    NodeId, PayloadValue, Points, ROOT_ID,
     platform::{Appearance, clipboard},
 };
 use nsh_engine::{
@@ -2152,7 +2152,7 @@ impl Label {
 }
 
 fn fill_rounded(cx: &mut DrawCx<'_>, r: nsh_core::Bounds<Points>, radius: f32, color: Color) {
-    cx.fill_rect(r, [radius; 4], color);
+    cx.fill_rect(r, CornerRadii::all(Points(radius)), color);
 }
 
 fn stroke_rounded(
@@ -2752,7 +2752,11 @@ impl Hosted for DialogItem {
         // An alert sits over the window undimmed, as a macOS sheet does:
         // its card's shadow sets it apart. An action sheet dims it.
         if self.sheet {
-            cx.fill_rect(rect(0.0, 0.0, size.0, size.1), [0.0; 4], p.scrim);
+            cx.fill_rect(
+                rect(0.0, 0.0, size.0, size.1),
+                CornerRadii::default(),
+                p.scrim,
+            );
         }
         for card in &g.cards {
             draw_shadow(cx, *card, RADIUS, 8.0, if cx.dark { 0.6 } else { 0.25 });
@@ -2760,13 +2764,17 @@ impl Hosted for DialogItem {
         }
         if let Some(footer) = g.footer {
             // The footer's band, its bottom corners the card's.
-            cx.fill_rect(footer, [0.0, 0.0, RADIUS, RADIUS], p.footer);
+            cx.fill_rect(
+                footer,
+                CornerRadii::circular([0.0, 0.0, RADIUS, RADIUS].map(Points).into()),
+                p.footer,
+            );
         }
         for card in &g.cards {
             stroke_rounded(cx, *card, RADIUS, p.stroke, 1.0);
         }
         if let Some(sep) = g.separator {
-            cx.fill_rect(sep, [0.0; 4], p.separator);
+            cx.fill_rect(sep, CornerRadii::default(), p.separator);
         }
         let t = &self.texts;
         let text_color = if self.sheet { p.secondary } else { p.text };

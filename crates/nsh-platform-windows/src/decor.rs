@@ -52,7 +52,7 @@ use std::{
 };
 
 use nsh_core::{
-    BorderStyle, Borders, Bounds, Color, CornerRadii, Outline, Points,
+    BorderStyle, Borders, Bounds, Color, CornerRadii, Edges, Outline, Points,
     shape::{self, Segment},
 };
 use rustc_hash::FxHasher;
@@ -497,10 +497,13 @@ enum FillKind {
     Geometry,
 }
 
-/// Direct2D's rounded rectangle represents only equal circular corners.
-pub(crate) fn uniform_radius(radii: CornerRadii) -> Option<f32> {
-    let r = radii.top_left;
-    (radii.to_array() == [r; 4] && (!radii.continuous || r == Points::ZERO)).then_some(r.0)
+/// Direct2D's rounded rectangle represents only corners sharing one
+/// horizontal and vertical radius (square corners normalized to zero).
+pub(crate) fn uniform_radius(radii: CornerRadii) -> Option<(f32, f32)> {
+    radii
+        .uniform()
+        .filter(|r| !radii.continuous || r.width <= Points::ZERO || r.height <= Points::ZERO)
+        .map(|r| (r.width.0, r.height.0))
 }
 
 fn fill_kind(radii: CornerRadii) -> FillKind {
@@ -594,8 +597,8 @@ impl BoxShape {
                 FillKind::Rounded => {
                     let rr = D2D1_ROUNDED_RECT {
                         rect: bounds,
-                        radiusX: self.radii.top_left.0,
-                        radiusY: self.radii.top_left.0,
+                        radiusX: self.radii.top_left.width.0,
+                        radiusY: self.radii.top_left.height.0,
                     };
                     cx.dc.FillRoundedRectangle(&rr, brush);
                 }
@@ -641,10 +644,13 @@ fn fill_solid(
             scale,
         ]
         .into_iter()
-        .chain(radii.to_array().map(|r| r.0))
         .chain(widths)
         {
             hash.write_u32(v.to_bits());
+        }
+        for r in radii.to_array() {
+            hash.write_u32(r.width.0.to_bits());
+            hash.write_u32(r.height.0.to_bits());
         }
         if let Some(bitmap) = cache::repeated(hash.finish(), || {
             // Snap in target pixels, then map back to local coordinates.
@@ -720,10 +726,13 @@ fn shadow_key(
     hasher.write_u8(radii.continuous as u8);
     for v in [w, h, spec.dx, spec.dy, spec.spread, spec.blur, scale]
         .into_iter()
-        .chain(radii.to_array().map(|r| r.0))
         .chain(widths)
     {
         hasher.write_u32(v.to_bits());
+    }
+    for r in radii.to_array() {
+        hasher.write_u32(r.width.0.to_bits());
+        hasher.write_u32(r.height.0.to_bits());
     }
     hasher.write_u32(spec.color.0);
     hasher.write_u8(spec.cut as u8);
@@ -821,7 +830,7 @@ fn outer_shadow(cx: &DrawCx<'_>, w: f32, h: f32, radii: CornerRadii, spec: &Shad
     let radius = radii
         .to_array()
         .into_iter()
-        .map(|r| r.0)
+        .map(|r| r.width.0.max(r.height.0))
         .fold(0.0_f32, f32::max);
     let corner = reach * radius.max(grown(radius, spec.spread));
     let extra = (3.0 * spec.blur / 2.0).ceil() + spec.spread.abs() + 2.0 + corner;
@@ -883,7 +892,7 @@ fn inset_shadow(
     widths: [f32; 4],
     spec: &ShadowSpec,
 ) {
-    let (mut padding, corners) = padding_box(w, h, radii.to_array().map(|r| r.0), widths);
+    let (mut padding, corners) = padding_box(w, h, radii, widths);
     if padding.size.width.0 <= 0.0 || padding.size.height.0 <= 0.0 {
         return;
     }
@@ -1089,18 +1098,18 @@ fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: CornerR
             let line = rect_f(half, half, (w - bw).max(0.0), (h - bw).max(0.0));
             // Stroking the middle line is exact while the inner corners
             // stay round (or square).
-            if let Some(radius) = uniform_radius(radii)
-                && (radius <= 0.0 || radius >= bw)
+            if let Some((rx, ry)) = uniform_radius(radii)
+                && ((rx <= 0.0 && ry <= 0.0) || (rx >= bw && ry >= bw))
             {
                 // SAFETY: COM calls between BeginDraw and EndDraw.
                 unsafe {
-                    if radius <= 0.0 {
+                    if rx <= 0.0 || ry <= 0.0 {
                         cx.dc.DrawRectangle(&line, cx.solid(c), bw, None);
                     } else {
                         let rr = D2D1_ROUNDED_RECT {
                             rect: line,
-                            radiusX: radius - half,
-                            radiusY: radius - half,
+                            radiusX: rx - half,
+                            radiusY: ry - half,
                         };
                         cx.dc.DrawRoundedRectangle(&rr, cx.solid(c), bw, None);
                     }
@@ -1114,7 +1123,7 @@ fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: CornerR
             widths: widths.map(f32::to_bits),
         };
         let Some(ring) = cached_geometry(outer.size, radii, kind, || {
-            let inner = padding_box(w, h, radii.to_array().map(|r| r.0), widths);
+            let inner = padding_box(w, h, radii, widths);
             let figures = [(outer, round_corners(radii)), inner];
             path(&cx.gfx.factory, &figures, radii.continuous).ok()
         }) else {
@@ -1224,23 +1233,20 @@ fn grown(r: f32, d: f32) -> f32 {
 /// left.
 type Corners = [(f32, f32); 4];
 
-/// Equal horizontal and vertical radii, before fitting the curve.
+/// The corners' horizontal and vertical radii.
 fn round_corners(radii: CornerRadii) -> Corners {
-    radii.to_array().map(|r| (r.0, r.0))
+    radii.to_array().map(|r| (r.width.0, r.height.0))
 }
 
 fn grow_radii(radii: CornerRadii, d: f32) -> CornerRadii {
-    CornerRadii {
-        continuous: radii.continuous,
-        ..CornerRadii::circular(radii.corners().map(|r| Points(grown(r.0, d))))
-    }
+    radii.outset(Points(d))
 }
 
 /// The padding box (inside the borders `widths`: top, right, bottom, left)
 /// of a `w` x `h` box; its corners are the outer ones less the borders'
 /// widths on each axis, elliptical where they differ, square where a
 /// border is wider than its corner.
-fn padding_box(w: f32, h: f32, radii: [f32; 4], widths: [f32; 4]) -> (Bounds<Points>, Corners) {
+fn padding_box(w: f32, h: f32, radii: CornerRadii, widths: [f32; 4]) -> (Bounds<Points>, Corners) {
     let [top, right, bottom, left] = widths;
     let r = rect(
         left,
@@ -1248,16 +1254,13 @@ fn padding_box(w: f32, h: f32, radii: [f32; 4], widths: [f32; 4]) -> (Bounds<Poi
         (w - left - right).max(0.0),
         (h - top - bottom).max(0.0),
     );
-    let c = |r: f32, x: f32, y: f32| ((r - x).max(0.0), (r - y).max(0.0));
-    (
-        r,
-        [
-            c(radii[0], left, top),
-            c(radii[1], right, top),
-            c(radii[2], right, bottom),
-            c(radii[3], left, bottom),
-        ],
-    )
+    let inner = radii.inset_edges(Edges {
+        top: Points(top),
+        right: Points(right),
+        bottom: Points(bottom),
+        left: Points(left),
+    });
+    (r, round_corners(inner))
 }
 
 /// `c` scaled down as CSS does when adjacent corners overlap on a `w` x
@@ -1619,15 +1622,20 @@ mod tests {
     #[test]
     fn padding_box_corners() {
         // Uniform 2 pt borders inside 10 pt corners: 8 pt inner corners.
-        let (r, c) = padding_box(100.0, 50.0, [10.0; 4], [2.0; 4]);
+        let (r, c) = padding_box(100.0, 50.0, CornerRadii::all(Points(10.0)), [2.0; 4]);
         assert_eq!(
             (r.origin.x.0, r.origin.y.0, r.size.width.0, r.size.height.0),
             (2.0, 2.0, 96.0, 46.0)
         );
         assert_eq!(c[0], (8.0, 8.0));
         // Differing borders make elliptical corners, square past the radius.
-        let (_, c) = padding_box(100.0, 50.0, [6.0, 0.0, 1.0, 0.0], [6.0, 2.0, 4.0, 1.0]);
-        assert_eq!(c[0], (5.0, 0.0));
+        let (_, c) = padding_box(
+            100.0,
+            50.0,
+            CornerRadii::circular([6.0, 0.0, 1.0, 0.0].map(Points).into()),
+            [6.0, 2.0, 4.0, 1.0],
+        );
+        assert_eq!(c[0], (0.0, 0.0));
         assert_eq!(c[1], (0.0, 0.0));
         assert_eq!(c[2], (0.0, 0.0));
     }

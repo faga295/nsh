@@ -48,9 +48,9 @@ use gpui::{
     SharedString, TextRun, TextSystem, WindowTextSystem, px,
 };
 use nsh_core::{
-    ATTACHMENT_CHAR, Affinity, AttributedText, Bounds, Color, DecorationStyle, EllipsizeMode,
-    EventKind, FontFamily, Point, Points, ResolvedTextStyle, Size, TextAlign, TextEngine,
-    TextLayout, TextLine, TextPosition, TextSpan,
+    ATTACHMENT_CHAR, Affinity, AttributedText, Bounds, Color, CornerRadii, DecorationStyle,
+    EllipsizeMode, EventKind, FontFamily, Point, Points, ResolvedTextStyle, Size, TextAlign,
+    TextEngine, TextLayout, TextLine, TextPosition, TextSpan,
     geometry::{point, size},
 };
 use rustc_hash::FxHashMap;
@@ -2683,7 +2683,11 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
     let (ox, oy) = (drawn.content.origin.x.0, drawn.content.origin.y.0);
     if text.has_backgrounds() {
         layout.background_rects(text, |x, y, w, h, r, color| {
-            cx.fill_rect(crate::geom::rect(ox + x, oy + y, w, h), [r; 4], color);
+            cx.fill_rect(
+                crate::geom::rect(ox + x, oy + y, w, h),
+                CornerRadii::all(Points(r)),
+                color,
+            );
         });
     }
     if let Some(range) = drawn
@@ -2696,7 +2700,11 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         // Hidden characters show no highlight, as nothing of them shows.
         for shown in text.visible_ranges(range.0..range.1) {
             layout.selection_rects((shown.start, shown.end), |x, y, w, h| {
-                cx.fill_rect(crate::geom::rect(ox + x, oy + y, w, h), [0.0; 4], tint);
+                cx.fill_rect(
+                    crate::geom::rect(ox + x, oy + y, w, h),
+                    CornerRadii::default(),
+                    tint,
+                );
             });
         }
     }
@@ -2821,13 +2829,21 @@ fn stroke(
         let mid = top + t / 2.0;
         match style.decoration_style {
             DecorationStyle::Solid => {
-                cx.fill_rect(crate::geom::rect(x, top, width, t), [0.0; 4], color);
+                cx.fill_rect(
+                    crate::geom::rect(x, top, width, t),
+                    CornerRadii::default(),
+                    color,
+                );
             }
             DecorationStyle::Double => {
                 // Two lines of the thickness, as far apart (as CSS),
                 // centered where the single line goes.
                 for y in [top - t, top + t] {
-                    cx.fill_rect(crate::geom::rect(x, y, width, t), [0.0; 4], color);
+                    cx.fill_rect(
+                        crate::geom::rect(x, y, width, t),
+                        CornerRadii::default(),
+                        color,
+                    );
                 }
             }
             DecorationStyle::Dashed => {
@@ -2840,7 +2856,7 @@ fn stroke(
                     if end > start {
                         cx.fill_rect(
                             crate::geom::rect(start, top, end - start, t),
-                            [0.0; 4],
+                            CornerRadii::default(),
                             color,
                         );
                     }
@@ -2852,7 +2868,11 @@ fn stroke(
                 let radius = if t >= 3.0 * px1 { t / 2.0 } else { 0.0 };
                 let mut at = x;
                 while at + t <= x + width + 0.01 {
-                    cx.fill_rect(crate::geom::rect(at, top, t, t), [radius; 4], color);
+                    cx.fill_rect(
+                        crate::geom::rect(at, top, t, t),
+                        CornerRadii::all(Points(radius)),
+                        color,
+                    );
                     at += 2.0 * t;
                 }
             }

@@ -168,7 +168,8 @@ pub fn rounded_rect(
                 s.at.1 + s.u.1 * a * su + s.v.1 * b * sv,
             )
         };
-        if r <= 0.0 {
+        // CSS Backgrounds & Borders L3: a corner with either radius 0 is square.
+        if s.ru <= 0.0 || s.rv <= 0.0 {
             out(if i == 0 {
                 Segment::Move(at(s.at))
             } else {
@@ -351,5 +352,96 @@ mod tests {
         assert!(close(end(&v[4]), (100.0, 0.0)));
         // Square corners are lines only.
         assert_eq!(v.len(), 6);
+    }
+
+    #[test]
+    fn elliptical_corners_follow_horizontal_and_vertical_radii() {
+        let mut v = Vec::new();
+        rounded_rect(
+            bounds(point(px(0.0), px(0.0)), size(px(200.0), px(100.0))),
+            Corners::all(size(px(100.0), px(50.0))),
+            false,
+            false,
+            &mut |s| v.push(s),
+        );
+        // Move on the top edge, then each corner's line to its arc start and
+        // its arc (a cubic), then Close.
+        assert_eq!(v.len(), 1 + 1 + 3 * 2 + 1);
+        let ellipse = |s: &Segment| match *s {
+            Segment::Move(p) | Segment::Line(p) => p,
+            Segment::Cubic(c) => c[2],
+            Segment::Close => unreachable!(),
+        };
+        let start = ellipse(&v[0]);
+        assert!(close((start.x.0, start.y.0), (100.0, 0.0)));
+        let tr = &v[1];
+        assert!(close(end(tr), (200.0, 50.0)));
+        let Segment::Cubic(tr) = *tr else { panic!() };
+        let k = 0.552_284_8_f32;
+        assert!((tr[0].x.0 - (100.0 + k * 100.0)).abs() < 1e-4);
+        assert!(tr[0].y.0.abs() < 1e-6);
+        assert!((tr[1].x.0 - 200.0).abs() < 1e-6);
+        assert!((tr[1].y.0 - (50.0 - k * 50.0)).abs() < 1e-4);
+
+        let br = &v[3];
+        assert!(close(end(br), (100.0, 100.0)));
+        let Segment::Cubic(br) = *br else { panic!() };
+        assert!((br[0].x.0 - 200.0).abs() < 1e-6);
+        assert!((br[0].y.0 - (50.0 + k * 50.0)).abs() < 1e-4);
+        assert!((br[1].x.0 - (100.0 + k * 100.0)).abs() < 1e-4);
+        assert!((br[1].y.0 - 100.0).abs() < 1e-6);
+
+        let bl = &v[5];
+        assert!(close(end(bl), (0.0, 50.0)));
+        let Segment::Cubic(bl) = *bl else { panic!() };
+        assert!((bl[0].x.0 - (100.0 - k * 100.0)).abs() < 1e-4);
+        assert!((bl[0].y.0 - 100.0).abs() < 1e-6);
+        assert!(bl[1].x.0.abs() < 1e-6);
+        assert!((bl[1].y.0 - (50.0 + k * 50.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn elliptical_continuous_corners_stay_finite() {
+        let mut v = Vec::new();
+        rounded_rect(
+            bounds(point(px(0.0), px(0.0)), size(px(200.0), px(100.0))),
+            Corners::all(size(px(100.0), px(50.0))),
+            true,
+            false,
+            &mut |s| v.push(s),
+        );
+        for segment in &v {
+            let points: &[Point<Points>] = match segment {
+                Segment::Move(p) | Segment::Line(p) => std::slice::from_ref(p),
+                Segment::Cubic(c) => c,
+                Segment::Close => &[],
+            };
+            for p in points {
+                assert!(p.x.0.is_finite() && p.y.0.is_finite(), "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn zero_axis_corner_is_square() {
+        let mut v = Vec::new();
+        rounded_rect(
+            bounds(point(px(0.0), px(0.0)), size(px(100.0), px(60.0))),
+            Corners::all(size(px(50.0), px(0.0))),
+            false,
+            false,
+            &mut |s| v.push(s),
+        );
+        // Only Move and Line segments, and no NaN.
+        assert_eq!(v.len(), 5);
+        for segment in &v {
+            match segment {
+                Segment::Move(p) | Segment::Line(p) => {
+                    assert!(p.x.0.is_finite() && p.y.0.is_finite(), "{p:?}");
+                }
+                Segment::Cubic(_) => panic!("a zero-axis corner is square"),
+                Segment::Close => {}
+            }
+        }
     }
 }

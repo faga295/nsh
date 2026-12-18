@@ -278,10 +278,18 @@ final class Glass implements View.OnAttachStateChangeListener {
             shader.setFloatUniform("size", w, h);
             effectStale = true;
         }
-        if (fitted[0] != radii[0] || fitted[1] != radii[1] || fitted[2] != radii[2] || fitted[3] != radii[3]) {
-            System.arraycopy(fitted, 0, radii, 0, 4);
-            shader.setFloatUniform("radii", fitted[0] / density, fitted[1] / density, fitted[2] / density,
-                    fitted[3] / density);
+        // The shader takes one circular radius per corner; an elliptical
+        // corner stands in with the smaller of its two radii.
+        float r0 = Math.min(fitted[0], fitted[1]);
+        float r1 = Math.min(fitted[2], fitted[3]);
+        float r2 = Math.min(fitted[4], fitted[5]);
+        float r3 = Math.min(fitted[6], fitted[7]);
+        if (r0 != radii[0] || r1 != radii[1] || r2 != radii[2] || r3 != radii[3]) {
+            radii[0] = r0;
+            radii[1] = r1;
+            radii[2] = r2;
+            radii[3] = r3;
+            shader.setFloatUniform("radii", r0 / density, r1 / density, r2 / density, r3 / density);
             effectStale = true;
         }
         // An effect copies the shader's uniforms when it is made: one is made again after they change.

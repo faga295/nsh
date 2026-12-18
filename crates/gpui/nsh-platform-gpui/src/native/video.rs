@@ -117,7 +117,10 @@ mod player {
     use gstreamer_app as gst_app;
     use gstreamer_video as gst_video;
     use gstreamer_video::prelude::*;
-    use nsh_core::{Color, EventKind, EventPayload, NodeId, PayloadValue, ResizeMode, VideoProps};
+    use nsh_core::{
+        Color, CornerRadii, EventKind, EventPayload, NodeId, PayloadValue, Points, ResizeMode,
+        VideoProps,
+    };
 
     use super::{clock, finite, fit};
     use crate::{
@@ -723,19 +726,19 @@ mod player {
             let white = Color::rgba(255, 255, 255, 255);
             cx.fill_rect(
                 crate::geom::rect(0.0, top, w, BAR),
-                [0.0; 4],
+                CornerRadii::default(),
                 Color::rgba(0, 0, 0, 140),
             );
             let bx = BUTTON / 2.0;
             if self.active() {
                 cx.fill_rect(
                     crate::geom::rect(bx - 6.0, cy - 7.0, 4.0, 14.0),
-                    [1.0; 4],
+                    CornerRadii::all(Points(1.0)),
                     white,
                 );
                 cx.fill_rect(
                     crate::geom::rect(bx + 2.0, cy - 7.0, 4.0, 14.0),
-                    [1.0; 4],
+                    CornerRadii::all(Points(1.0)),
                     white,
                 );
             } else {

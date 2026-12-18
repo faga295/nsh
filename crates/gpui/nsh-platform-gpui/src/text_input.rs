@@ -68,8 +68,8 @@ use std::{
 
 use gpui::{Font, FontFeatures, FontStyle, FontWeight, SharedString, TextSystem, px};
 use nsh_core::{
-    AutoCapitalize, Color, EventKind, EventPayload, InputConfig, NodeId, PayloadValue, Points,
-    ReturnKeyType, SubmitBehavior, TextAlign,
+    AutoCapitalize, Color, CornerRadii, EventKind, EventPayload, InputConfig, NodeId, PayloadValue,
+    Points, ReturnKeyType, SubmitBehavior, TextAlign,
     tailwind::state,
     text_edit::{self as model, Composition, Model, Unit, key_of, pasted, utf16_to_byte},
 };
@@ -520,7 +520,7 @@ impl Hosted for InputState {
                 // An empty line of the selection still shows a sliver.
                 cx.fill_rect(
                     crate::geom::rect(ox + x, oy + y, rw.max(4.0), rh),
-                    [0.0; 4],
+                    CornerRadii::default(),
                     tint,
                 );
             }
@@ -560,7 +560,7 @@ impl Hosted for InputState {
                     let w = (rw - 2.0 * thin).max(0.0);
                     cx.fill_rect(
                         crate::geom::rect(ox + x + thin, y, w, width),
-                        [0.0; 4],
+                        CornerRadii::default(),
                         color,
                     );
                 }
@@ -588,7 +588,7 @@ impl Hosted for InputState {
             let tint = config.caret_color.unwrap_or(color);
             cx.fill_rect(
                 crate::geom::rect(x, oy + y, CARET_WIDTH, ch),
-                [0.0; 4],
+                CornerRadii::default(),
                 tint,
             );
         }

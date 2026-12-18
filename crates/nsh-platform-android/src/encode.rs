@@ -1159,11 +1159,14 @@ pub(crate) fn kind_from(index: i32) -> Option<nsh_core::EventKind> {
 
 fn view_style(e: &mut Encoded, s: &ViewStyle) {
     e.int(argb(s.background_color));
-    let radii = s.radii();
-    for r in radii.to_array() {
-        e.float(r.0);
+    let specs = s.corner_specs().to_array();
+    for (pt, _) in specs {
+        e.float(pt.0.max(0.0));
     }
-    e.bool(radii.continuous);
+    for (_, fr) in specs {
+        e.float(fr.0.max(0.0));
+    }
+    e.bool(s.continuous_corners);
     let b = &s.borders;
     for w in b.widths.to_array() {
         e.float(w.0);

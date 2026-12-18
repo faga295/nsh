@@ -780,7 +780,7 @@ impl Painter<'_> {
                 ViewKind::Scroll | ViewKind::Stack | ViewKind::Screen | ViewKind::Modal
             );
         let children_clip = if holds { inner_visible } else { clip };
-        let radii = view.style.radii().fit(frame.size);
+        let radii = view.style.radii_for(frame.size);
 
         // An overlay's boxes stand on their own over what is behind them.
         let mut layer = layer;
@@ -1750,7 +1750,7 @@ fn holds_rows(tree: &Mounter, pane: NodeId) -> bool {
 /// as a hued one is in its color, never a band Cell.
 fn dot(view: &NshView, bounds: CellBounds, fill: nsh_core::Color) -> bool {
     let size = view.frame.size;
-    let radii = view.style.radii().fit(size);
+    let radii = view.style.radii_for(size);
     let half = size.width.min(size.height) * 0.5;
     bounds.right - bounds.left == 1
         && bounds.bottom - bounds.top == 1
@@ -1758,7 +1758,10 @@ fn dot(view: &NshView, bounds: CellBounds, fill: nsh_core::Color) -> bool {
         && view.children.is_empty()
         && fill.0 & 255 > 8
         && half > Points::ZERO
-        && radii.to_array().iter().all(|&r| r >= half * ROUND_SHARE)
+        && radii
+            .to_array()
+            .iter()
+            .all(|r| r.width >= half * ROUND_SHARE && r.height >= half * ROUND_SHARE)
 }
 
 /// How much of a one-Cell view's half side its corners' radii take for it
@@ -2084,8 +2087,12 @@ fn lines(
         BorderStyle::Dashed => ("╌", "╎"),
         BorderStyle::Dotted => ("┈", "┊"),
     };
-    let rounded = |radius: Points, round: &'static str, square: &'static str| {
-        if radius > Points::ZERO { round } else { square }
+    let rounded = |radius: nsh_core::Size<Points>, round: &'static str, square: &'static str| {
+        if radius.width > Points::ZERO && radius.height > Points::ZERO {
+            round
+        } else {
+            square
+        }
     };
     for y in visible.y..visible.bottom() {
         let cy = i32::from(y);

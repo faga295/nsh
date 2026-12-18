@@ -51,8 +51,10 @@ The rest of the Rust UI API (`nsh_core::element`) follows GPUI's element APIs:
   (`ViewStyle`'s `border_radius` and `elevation`, `Shadow` and `TextShadow` offsets and radii, `TextStyle`'s font size,
   line height, letter spacing, decoration thickness and underline offset), side widths `Edges<Points>`
   (`Borders.widths`), corners `Corners<Option<Points>>` (`ViewStyle.corner_radius`, unset corners take the
-  `border_radius`), and `CornerRadii` is a `Corners<Points>` with its curve (`corners()`, `fit(Size<Points>)`,
-  `inset(Points)`); offsets are `Point<Points>` (`TextStyle.shadow_offset`); `transformOrigin`'s x and y are
+  `border_radius`) plus percentage fractions `Percentage` / `Corners<Option<Percentage>>` (`border_radius_fraction` /
+  `corner_radius_fraction`), and `CornerRadii` is a `Corners<Size<Points>>` (horizontal `width` and vertical `height`
+  per corner, resolved against a box by `ViewStyle::radii_for(Size<Points>)`) with its curve (`corners()`,
+  `fit(Size<Points>)`, `inset(Points)`, `inset_edges(Edges<Points>)`, `outset(Points)`); offsets are `Point<Points>` (`TextStyle.shadow_offset`); `transformOrigin`'s x and y are
   `DefiniteLength`s (points or a fraction of the side; `TransformOrigin::offset(Size<Points>)`), `textAlignVertical`
   a `Percentage`.
 - **The engine** (`nsh_engine`): what platforms report is typed as the core takes it: `EngineControl::scroll` takes a

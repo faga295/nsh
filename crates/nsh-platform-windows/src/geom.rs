@@ -295,10 +295,9 @@ mod tests {
                 ..Default::default()
             };
             style
-                .radii()
-                .fit(Size::new(Points(w), Points(h)))
+                .radii_for(Size::new(Points(w), Points(h)))
                 .to_array()
-                .map(|r| (r.0 * 100.0).round() / 100.0)
+                .map(|r| (r.width.0 * 100.0).round() / 100.0)
         };
         // They fit: unchanged.
         assert_eq!(

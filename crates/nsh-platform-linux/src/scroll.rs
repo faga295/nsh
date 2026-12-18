@@ -22,8 +22,8 @@ use std::rc::Rc;
 
 use gtk4::{self as gtk, gdk, glib, graphene, gsk, prelude::*};
 use nsh_core::{
-    Command, EventKind, EventPayload, NodeId, Point, Points, ScrollBehavior, Size, StickyCell,
-    ViewKind,
+    Command, CornerRadii, EventKind, EventPayload, NodeId, Point, Points, ScrollBehavior, Size,
+    StickyCell, ViewKind,
     geometry::{Percentage, Radians, point},
     scroll::{self as shared, EdgeFade, INDICATOR_THICK, KeyMove, ScrollHost, ScrollState},
 };
@@ -554,7 +554,10 @@ pub(crate) fn draw_indicator(snapshot: &gtk::Snapshot, state: &ViewState) {
     } else {
         gdk::RGBA::new(0.0, 0.0, 0.0, 0.45 * s.live.alpha)
     };
-    snapshot.push_rounded_clip(&crate::view::rounded(rect, [INDICATOR_THICK.0 / 2.0; 4]));
+    snapshot.push_rounded_clip(&crate::view::rounded(
+        rect,
+        CornerRadii::all(Points(INDICATOR_THICK.0 / 2.0)),
+    ));
     snapshot.append_color(&color, &rect);
     snapshot.pop();
 }
@@ -575,7 +578,7 @@ fn draw_spinner(
         snapshot.translate(&graphene::Point::new(cx, cy));
         snapshot.rotate(angle.0.to_degrees());
         let rect = graphene::Rect::new(-1.25, -10.0, 2.5, 5.5);
-        snapshot.push_rounded_clip(&crate::view::rounded(rect, [1.25; 4]));
+        snapshot.push_rounded_clip(&crate::view::rounded(rect, CornerRadii::all(Points(1.25))));
         snapshot.append_color(&gdk::RGBA::new(base, base, base, fade * opacity), &rect);
         snapshot.pop();
         snapshot.restore();

@@ -1034,20 +1034,7 @@ fn offset(rect: CGRect, x: f32, y: f32) -> CGRect {
 /// Radii grown by `d` (shrunk when negative), corners without a radius
 /// staying square.
 fn grown(radii: CornerRadii, d: Points) -> CornerRadii {
-    let g = |r: Points| {
-        if r > Points::ZERO {
-            (r + d).max(Points::ZERO)
-        } else {
-            Points::ZERO
-        }
-    };
-    CornerRadii {
-        top_left: g(radii.top_left),
-        top_right: g(radii.top_right),
-        bottom_right: g(radii.bottom_right),
-        bottom_left: g(radii.bottom_left),
-        ..radii
-    }
+    radii.outset(d)
 }
 
 /// Adds a rounded rectangle to `path` counterclockwise (a hole under the

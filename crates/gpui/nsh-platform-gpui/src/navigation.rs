@@ -60,8 +60,8 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_core::{
-    Bounds, Color, EdgeInsets, EventKind, EventPayload, ModalConfig, NodeId, PayloadValue, Points,
-    ROOT_ID, ScreenConfig, Size, ViewKind,
+    Bounds, Color, CornerRadii, EdgeInsets, EventKind, EventPayload, ModalConfig, NodeId,
+    PayloadValue, Points, ROOT_ID, ScreenConfig, Size, ViewKind,
     navigation::{
         Back, Reported, Stack, Tick, Transitions, back_target, dim, innermost, insets_payload,
         modal_in_offset, modal_motion, modal_out_offset, pop_offsets, push_offsets, screen_motion,
@@ -297,7 +297,11 @@ impl Hosted for Fill {
         if color.is_transparent() {
             return;
         }
-        cx.fill_rect(rect(0.0, 0.0, size.0, size.1), [0.0; 4], color);
+        cx.fill_rect(
+            rect(0.0, 0.0, size.0, size.1),
+            CornerRadii::default(),
+            color,
+        );
     }
 
     // The pointer goes on to the screens, as over a plain view.
@@ -313,7 +317,7 @@ impl Hosted for Backdrop {
     fn draw(&self, cx: &mut DrawCx<'_>, size: (f32, f32)) {
         cx.fill_rect(
             rect(0.0, 0.0, size.0, size.1),
-            [0.0; 4],
+            CornerRadii::default(),
             window_color(cx.dark),
         );
     }

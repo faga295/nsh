@@ -375,7 +375,7 @@
   several colors, and spans with their own `transition`, take the new colors at once).
 - **View styles**: `backgroundColor`, `borderWidth` / `borderColor` (also per side: `borderTopWidth`, `borderLeftColor`, ...),
   `borderStyle` (`solid` / `dashed` / `dotted`; `none` / `hidden` zero the used widths in layout and paint whatever
-  order the widths come in, as `outlineStyle: "none"` does, `Pending`), `borderRadius` + the four `borderTopLeftRadius`-style corners, `borderCurve`
+  order the widths come in, as `outlineStyle: "none"` does, `Pending`), `borderRadius` + the four `borderTopLeftRadius`-style corners (and logical `borderTopStartRadius`-style corners: points or percentages such as `"50%"`, Rust `.rounded(relative(0.5))`, Tailwind `rounded-[50%]`; percentages resolve per axis against the box's width and height into elliptical `CornerRadii` via `ViewStyle::radii_for`, transition smoothly with points as `points + fraction * side`, and stay independent of `rounded-full`'s `9999pt` pill), `borderCurve`
   (`continuous`: corners easing into the edges, Figma's 60% corner smoothing, shrinking to circular where the box is too
   small, so pills stay pills; the outline geometry is `nsh_core::shape::rounded_rect`, ported to `Decor.java`, where Android below API 30 casts the shadow of the smallest corner's round rect instead, as API 28 and 29 take only convex outlines and smoothed corners are not always convex; iOS layers that
   draw their own corners use `cornerCurve`), `overflow`, `opacity`,

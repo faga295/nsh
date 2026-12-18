@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 
-use nsh_core::{CornerRadii, Points};
+use nsh_core::{CornerRadii, Corners, Points, Size};
 use windows::{
     Graphics::{IGeometrySource2D, IGeometrySource2D_Impl},
     System::DispatcherQueueController,
@@ -152,13 +152,22 @@ impl Sprite {
         }) {
             return Ok(());
         }
+        let corners = p.radii.map(|(width, height)| Size {
+            width: Points(width),
+            height: Points(height),
+        });
         let radii = CornerRadii {
             continuous: p.continuous,
-            ..CornerRadii::circular(p.radii.map(Points).into())
+            ..CornerRadii::elliptical(Corners {
+                top_left: corners[0],
+                top_right: corners[1],
+                bottom_right: corners[2],
+                bottom_left: corners[3],
+            })
         };
-        if let Some(r) = crate::decor::uniform_radius(radii) {
+        if let Some((rx, ry)) = crate::decor::uniform_radius(radii) {
             self.corners.SetSize(size)?;
-            self.corners.SetCornerRadius(Vector2 { X: r, Y: r })?;
+            self.corners.SetCornerRadius(Vector2 { X: rx, Y: ry })?;
             return self.mask.SetGeometry(&self.corners);
         }
         let source: IGeometrySource2D = Outline {

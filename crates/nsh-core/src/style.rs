@@ -699,17 +699,17 @@ pub enum EllipsizeMode {
 }
 
 /// The corner radii of a view, clockwise from the top left: a
-/// [`Corners<Points>`] with the curve they are drawn with.
+/// [`Corners<Size<Points>>`] with the curve they are drawn with.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CornerRadii {
-    /// Top left.
-    pub top_left: Points,
-    /// Top right.
-    pub top_right: Points,
-    /// Bottom right.
-    pub bottom_right: Points,
-    /// Bottom left.
-    pub bottom_left: Points,
+    /// Top left corner radii (horizontal `width`, vertical `height`).
+    pub top_left: Size<Points>,
+    /// Top right corner radii (horizontal `width`, vertical `height`).
+    pub top_right: Size<Points>,
+    /// Bottom right corner radii (horizontal `width`, vertical `height`).
+    pub bottom_right: Size<Points>,
+    /// Bottom left corner radii (horizontal `width`, vertical `height`).
+    pub bottom_left: Size<Points>,
     /// `borderCurve: "continuous"`: corners whose curvature grows from the
     /// edges (iOS app icons) instead of circular arcs; see [`crate::shape`].
     pub continuous: bool,
@@ -718,17 +718,44 @@ pub struct CornerRadii {
 impl CornerRadii {
     /// The same circular radius on every corner.
     pub const fn all(r: Points) -> Self {
+        let c = Size {
+            width: r,
+            height: r,
+        };
         Self {
-            top_left: r,
-            top_right: r,
-            bottom_right: r,
-            bottom_left: r,
+            top_left: c,
+            top_right: c,
+            bottom_right: c,
+            bottom_left: c,
             continuous: false,
         }
     }
 
     /// Circular corners with these radii.
     pub const fn circular(corners: Corners<Points>) -> Self {
+        Self {
+            top_left: Size {
+                width: corners.top_left,
+                height: corners.top_left,
+            },
+            top_right: Size {
+                width: corners.top_right,
+                height: corners.top_right,
+            },
+            bottom_right: Size {
+                width: corners.bottom_right,
+                height: corners.bottom_right,
+            },
+            bottom_left: Size {
+                width: corners.bottom_left,
+                height: corners.bottom_left,
+            },
+            continuous: false,
+        }
+    }
+
+    /// Elliptical corners with these horizontal and vertical radii.
+    pub const fn elliptical(corners: Corners<Size<Points>>) -> Self {
         Self {
             top_left: corners.top_left,
             top_right: corners.top_right,
@@ -740,7 +767,7 @@ impl CornerRadii {
 
     /// The radii, without the curve.
     #[inline]
-    pub const fn corners(self) -> Corners<Points> {
+    pub const fn corners(self) -> Corners<Size<Points>> {
         Corners {
             top_left: self.top_left,
             top_right: self.top_right,
@@ -751,7 +778,7 @@ impl CornerRadii {
 
     /// `[top_left, top_right, bottom_right, bottom_left]`.
     #[inline]
-    pub const fn to_array(self) -> [Points; 4] {
+    pub const fn to_array(self) -> [Size<Points>; 4] {
         [
             self.top_left,
             self.top_right,
@@ -760,10 +787,39 @@ impl CornerRadii {
         ]
     }
 
+    /// Each corner normalized to `Size::default()` when either radius is
+    /// zero or less.
+    #[inline]
+    fn normalized(self) -> Self {
+        let normalize = |c: Size<Points>| {
+            if c.width <= Points::ZERO || c.height <= Points::ZERO {
+                Size::default()
+            } else {
+                c
+            }
+        };
+        Self {
+            top_left: normalize(self.top_left),
+            top_right: normalize(self.top_right),
+            bottom_right: normalize(self.bottom_right),
+            bottom_left: normalize(self.bottom_left),
+            continuous: self.continuous,
+        }
+    }
+
     /// True if no corner is rounded.
     #[inline]
     pub fn is_zero(&self) -> bool {
-        self.to_array().iter().all(|&r| r <= Points::ZERO)
+        self.to_array()
+            .iter()
+            .all(|c| c.width <= Points::ZERO || c.height <= Points::ZERO)
+    }
+
+    /// True if every rounded corner has equal horizontal and vertical radii.
+    pub fn is_circular(&self) -> bool {
+        self.to_array()
+            .iter()
+            .all(|c| !(c.width > Points::ZERO && c.height > Points::ZERO) || c.width == c.height)
     }
 
     /// The radius shared by every rounded corner, if they all share one.
@@ -771,55 +827,139 @@ impl CornerRadii {
     /// the rounded corners (no paths).
     pub fn shared(&self) -> Option<Points> {
         let mut shared = Points::ZERO;
-        for r in self.to_array() {
-            if r > Points::ZERO {
-                if shared > Points::ZERO && r != shared {
+        for c in self.to_array() {
+            if c.width > Points::ZERO && c.height > Points::ZERO {
+                if c.width != c.height {
                     return None;
                 }
-                shared = r;
+                if shared > Points::ZERO && c.width != shared {
+                    return None;
+                }
+                shared = c.width;
             }
         }
         Some(shared)
     }
 
+    /// The elliptical radii shared by every corner, if they all share one
+    /// (square corners normalized to zero).
+    pub fn uniform(&self) -> Option<Size<Points>> {
+        let normalized = self.normalized().to_array();
+        let [a, b, c, d] = normalized;
+        (a == b && b == c && c == d).then_some(a)
+    }
+
     /// Scales the radii down so adjacent corners do not overlap on a box
     /// of `size` (CSS rule).
     pub fn fit(self, size: Size<Points>) -> Self {
+        let normalized = self.normalized();
+        let (tl, tr, br, bl) = (
+            normalized.top_left,
+            normalized.top_right,
+            normalized.bottom_right,
+            normalized.bottom_left,
+        );
         let ratio = |side: Points, a: Points, b: Points| {
             if a + b > side { side / (a + b) } else { 1.0 }
         };
-        let (width, height) = (size.width, size.height);
-        let f = ratio(width, self.top_left, self.top_right)
-            .min(ratio(width, self.bottom_left, self.bottom_right))
-            .min(ratio(height, self.top_left, self.bottom_left))
-            .min(ratio(height, self.top_right, self.bottom_right))
+        let (w, h) = (size.width.max(Points::ZERO), size.height.max(Points::ZERO));
+        let f = ratio(w, tl.width, tr.width)
+            .min(ratio(w, bl.width, br.width))
+            .min(ratio(h, tl.height, bl.height))
+            .min(ratio(h, tr.height, br.height))
             .max(0.0);
         if f >= 1.0 {
-            return self;
+            return normalized;
         }
+        let scale = |c: Size<Points>| Size {
+            width: c.width * f,
+            height: c.height * f,
+        };
         Self {
-            top_left: self.top_left * f,
-            top_right: self.top_right * f,
-            bottom_right: self.bottom_right * f,
-            bottom_left: self.bottom_left * f,
-            ..self
+            top_left: scale(tl),
+            top_right: scale(tr),
+            bottom_right: scale(br),
+            bottom_left: scale(bl),
+            continuous: normalized.continuous,
         }
     }
 
     /// The radii of a curve `d` inside this one (e.g. the inner edge of a
-    /// border).
+    /// border), normalized to zero when either axis reaches zero.
     pub fn inset(self, d: Points) -> Self {
+        let inset = |c: Size<Points>| {
+            let c = Size {
+                width: c.width - d,
+                height: c.height - d,
+            };
+            if c.width <= Points::ZERO || c.height <= Points::ZERO {
+                Size::default()
+            } else {
+                c
+            }
+        };
         Self {
-            top_left: (self.top_left - d).max(Points::ZERO),
-            top_right: (self.top_right - d).max(Points::ZERO),
-            bottom_right: (self.bottom_right - d).max(Points::ZERO),
-            bottom_left: (self.bottom_left - d).max(Points::ZERO),
+            top_left: inset(self.top_left),
+            top_right: inset(self.top_right),
+            bottom_right: inset(self.bottom_right),
+            bottom_left: inset(self.bottom_left),
+            ..self
+        }
+    }
+
+    /// The radii inside a rectangle inset by `edges`: each corner's
+    /// horizontal and vertical radii less the horizontal and vertical
+    /// insets beside it.
+    pub fn inset_edges(self, edges: Edges<Points>) -> Self {
+        let inset = |c: Size<Points>, x: Points, y: Points| {
+            let c = Size {
+                width: c.width - x,
+                height: c.height - y,
+            };
+            if c.width <= Points::ZERO || c.height <= Points::ZERO {
+                Size::default()
+            } else {
+                c
+            }
+        };
+        Self {
+            top_left: inset(self.top_left, edges.left, edges.top),
+            top_right: inset(self.top_right, edges.right, edges.top),
+            bottom_right: inset(self.bottom_right, edges.right, edges.bottom),
+            bottom_left: inset(self.bottom_left, edges.left, edges.bottom),
+            ..self
+        }
+    }
+
+    /// The radii of a curve `d` outside this one (e.g. the outer edge of a
+    /// border); square corners stay square.
+    pub fn outset(self, d: Points) -> Self {
+        let outset = |c: Size<Points>| {
+            if c.width > Points::ZERO && c.height > Points::ZERO {
+                let c = Size {
+                    width: c.width + d,
+                    height: c.height + d,
+                };
+                if c.width <= Points::ZERO || c.height <= Points::ZERO {
+                    Size::default()
+                } else {
+                    c
+                }
+            } else {
+                Size::default()
+            }
+        };
+        Self {
+            top_left: outset(self.top_left),
+            top_right: outset(self.top_right),
+            bottom_right: outset(self.bottom_right),
+            bottom_left: outset(self.bottom_left),
             ..self
         }
     }
 }
 
-impl From<CornerRadii> for Corners<Points> {
+impl From<CornerRadii> for Corners<Size<Points>> {
     fn from(radii: CornerRadii) -> Self {
         radii.corners()
     }
@@ -911,6 +1051,12 @@ pub struct ViewStyle {
     pub border_radius: Points,
     /// `borderTopLeftRadius` etc.; they override `border_radius`.
     pub corner_radius: Corners<Option<Points>>,
+    /// `borderRadius` as a fraction of the box's width and height (`"50%"`):
+    /// horizontal radius = fraction * width, vertical = fraction * height.
+    pub border_radius_fraction: Percentage,
+    /// `borderTopLeftRadius` etc. percentages; they override
+    /// `border_radius_fraction`.
+    pub corner_radius_fraction: Corners<Option<Percentage>>,
     /// `borderCurve: "continuous"`.
     pub continuous_corners: bool,
     /// Borders (their widths also affect layout).
@@ -1503,15 +1649,63 @@ impl ViewStyle {
     }
 
     /// The radius of each corner (before fitting them to a size with
-    /// [`CornerRadii::fit`]).
+    /// [`CornerRadii::fit`]), resolving fixed points only.
     pub fn radii(&self) -> CornerRadii {
-        let radii = self
-            .corner_radius
-            .map(|r| r.unwrap_or(self.border_radius).max(Points::ZERO));
+        let radii = self.corner_specs().map(|&(p, _)| p.max(Points::ZERO));
         CornerRadii {
             continuous: self.continuous_corners,
             ..CornerRadii::circular(radii)
         }
+    }
+
+    /// Each corner's fixed points and percentage fraction: per-corner
+    /// values override the shorthand's, and unset corners take
+    /// `borderRadius`.
+    pub fn corner_specs(&self) -> Corners<(Points, Percentage)> {
+        let spec = |pt: Option<Points>, fr: Option<Percentage>| match (pt, fr) {
+            (Some(p), Some(f)) => (p, f),
+            (Some(p), None) => (p, Percentage(0.0)),
+            (None, Some(f)) => (Points::ZERO, f),
+            (None, None) => (self.border_radius, self.border_radius_fraction),
+        };
+        let (c, f) = (self.corner_radius, self.corner_radius_fraction);
+        Corners {
+            top_left: spec(c.top_left, f.top_left),
+            top_right: spec(c.top_right, f.top_right),
+            bottom_right: spec(c.bottom_right, f.bottom_right),
+            bottom_left: spec(c.bottom_left, f.bottom_left),
+        }
+    }
+
+    /// True if any corner has a non-zero percentage radius.
+    pub fn has_percentage_radii(&self) -> bool {
+        self.corner_specs()
+            .to_array()
+            .iter()
+            .any(|(_, f)| f.0 > 0.0)
+    }
+
+    /// True if any corner has a positive point or percentage radius.
+    pub fn has_rounded_corners(&self) -> bool {
+        self.corner_specs()
+            .to_array()
+            .iter()
+            .any(|(p, f)| p.0 > 0.0 || f.0 > 0.0)
+    }
+
+    /// Each corner's radii resolved against a box of `size` and fitted so
+    /// adjacent corners do not overlap (CSS rule).
+    pub fn radii_for(&self, size: Size<Points>) -> CornerRadii {
+        let corners = self.corner_specs().map(|&(p, f)| {
+            let width = Points((p.0 + f.0 * size.width.0.max(0.0)).max(0.0));
+            let height = Points((p.0 + f.0 * size.height.0.max(0.0)).max(0.0));
+            Size { width, height }
+        });
+        CornerRadii {
+            continuous: self.continuous_corners,
+            ..CornerRadii::elliptical(corners)
+        }
+        .fit(size)
     }
 }
 
@@ -1527,6 +1721,13 @@ impl ViewStyle {
         background_color: Color::TRANSPARENT,
         border_radius: Points::ZERO,
         corner_radius: Corners {
+            top_left: None,
+            top_right: None,
+            bottom_right: None,
+            bottom_left: None,
+        },
+        border_radius_fraction: Percentage(0.0),
+        corner_radius_fraction: Corners {
             top_left: None,
             top_right: None,
             bottom_right: None,
@@ -2094,6 +2295,10 @@ pub struct Logical {
     /// `borderTopStartRadius`, `borderTopEndRadius`,
     /// `borderBottomEndRadius`, `borderBottomStartRadius`.
     pub radius: [Option<Points>; 4],
+    /// Percentage fractions for `borderTopStartRadius`,
+    /// `borderTopEndRadius`, `borderBottomEndRadius`,
+    /// `borderBottomStartRadius`.
+    pub radius_fraction: [Option<Percentage>; 4],
 }
 
 impl Logical {
@@ -2228,31 +2433,38 @@ pub(crate) fn apply_direction(
         }
     }
     // Corners: top start, top end, bottom end, bottom start.
-    let c = &mut view.corner_radius;
+    let corner_spec = |slot: usize| match (logical.radius[slot], logical.radius_fraction[slot]) {
+        (Some(p), Some(f)) => Some((p, f)),
+        (Some(p), None) => Some((p, Percentage(0.0))),
+        (None, Some(f)) => Some((Points::ZERO, f)),
+        (None, None) => None,
+    };
+    let set_corner =
+        |view: &mut ViewStyle, corner: usize, (points, fraction): (Points, Percentage)| {
+            let (c, f) = (&mut view.corner_radius, &mut view.corner_radius_fraction);
+            let (slot_c, slot_f) = match corner {
+                0 => (&mut c.top_left, &mut f.top_left),
+                1 => (&mut c.top_right, &mut f.top_right),
+                2 => (&mut c.bottom_right, &mut f.bottom_right),
+                _ => (&mut c.bottom_left, &mut f.bottom_left),
+            };
+            *slot_c = Some(points);
+            *slot_f = Some(fraction);
+        };
     for (i, left) in [!rtl, rtl].into_iter().enumerate() {
         if !overrides.radius_top.is_overridden(i, left)
-            && let Some(r) = logical.radius[i]
+            && let Some(r) = corner_spec(i)
         {
-            if left {
-                c.top_left = Some(r);
-            } else {
-                c.top_right = Some(r);
-            }
+            let corner = if left { 0 } else { 1 };
+            set_corner(view, corner, r);
         }
         // Bottom slot 0 is bottom_start (`radius[3]`), slot 1 is bottom_end (`radius[2]`).
-        let bottom = if i == 0 {
-            logical.radius[3]
-        } else {
-            logical.radius[2]
-        };
+        let bottom_slot = if i == 0 { 3 } else { 2 };
         if !overrides.radius_bottom.is_overridden(i, left)
-            && let Some(r) = bottom
+            && let Some(r) = corner_spec(bottom_slot)
         {
-            if left {
-                c.bottom_left = Some(r);
-            } else {
-                c.bottom_right = Some(r);
-            }
+            let corner = if left { 3 } else { 2 };
+            set_corner(view, corner, r);
         }
     }
 }
@@ -2460,16 +2672,16 @@ style_keys! {
     BorderEndWidth = "borderEndWidth": View "number",
     BorderStartColor = "borderStartColor": View "ColorValue",
     BorderEndColor = "borderEndColor": View "ColorValue",
-    BorderTopStartRadius = "borderTopStartRadius": View "number",
-    BorderTopEndRadius = "borderTopEndRadius": View "number",
-    BorderBottomEndRadius = "borderBottomEndRadius": View "number",
-    BorderBottomStartRadius = "borderBottomStartRadius": View "number",
+    BorderTopStartRadius = "borderTopStartRadius": View "LengthValue",
+    BorderTopEndRadius = "borderTopEndRadius": View "LengthValue",
+    BorderBottomEndRadius = "borderBottomEndRadius": View "LengthValue",
+    BorderBottomStartRadius = "borderBottomStartRadius": View "LengthValue",
     BackgroundColor = "backgroundColor": View "ColorValue | AnimatedNode",
-    BorderRadius = "borderRadius": View "number",
-    BorderTopLeftRadius = "borderTopLeftRadius": View "number",
-    BorderTopRightRadius = "borderTopRightRadius": View "number",
-    BorderBottomRightRadius = "borderBottomRightRadius": View "number",
-    BorderBottomLeftRadius = "borderBottomLeftRadius": View "number",
+    BorderRadius = "borderRadius": View "LengthValue",
+    BorderTopLeftRadius = "borderTopLeftRadius": View "LengthValue",
+    BorderTopRightRadius = "borderTopRightRadius": View "LengthValue",
+    BorderBottomRightRadius = "borderBottomRightRadius": View "LengthValue",
+    BorderBottomLeftRadius = "borderBottomLeftRadius": View "LengthValue",
     BorderColor = "borderColor": View "ColorValue | AnimatedNode",
     BorderTopColor = "borderTopColor": View "ColorValue",
     BorderRightColor = "borderRightColor": View "ColorValue",
@@ -2607,6 +2819,11 @@ pub enum PropertyValue {
     Points(Points),
     /// Points or unset (`fontSize`, a corner's radius).
     OptPoints(Option<Points>),
+    /// A corner radius: points, rems, or a fraction of the box's sides
+    /// (`borderRadius`).
+    CornerRadius(DefiniteLength),
+    /// [`PropertyValue::CornerRadius`] or unset (`borderTopLeftRadius`, ...).
+    OptCornerRadius(Option<DefiniteLength>),
     /// `alignContent`, `justifyContent`.
     AlignContent(AlignContent),
     /// `alignItems`, `alignSelf` (`None`: `auto`), `justifyItems`.
@@ -2763,6 +2980,8 @@ impl std::hash::Hash for PropertyValue {
             V::OptLp(l) => l.map(|l| raw(l.into_raw())).hash(state),
             V::Points(p) => p.hash(state),
             V::OptPoints(p) => p.hash(state),
+            V::CornerRadius(r) => r.hash(state),
+            V::OptCornerRadius(r) => r.hash(state),
             V::AlignContent(a) => (discriminant(&a.keyword), discriminant(&a.safety)).hash(state),
             V::AlignItems(a) => a
                 .map(|a| (discriminant(&a.keyword), discriminant(&a.safety)))
@@ -3379,6 +3598,23 @@ fn opt_points(v: StyleValue<'_>) -> Result<Option<Points>, StyleError> {
     Ok(opt_number(v)?.map(px))
 }
 
+/// A corner radius from a TSX style or class: a finite number (points), a
+/// non-negative percentage string, or `null` (unset).
+fn parse_corner_radius(v: StyleValue<'_>) -> Result<Option<DefiniteLength>, StyleError> {
+    match v {
+        StyleValue::Null => Ok(None),
+        StyleValue::Number(n) if n.is_finite() => Ok(Some(DefiniteLength::from(px(n)))),
+        StyleValue::Number(_) => Err(StyleError::InvalidValue),
+        StyleValue::Str(s) => s
+            .trim()
+            .strip_suffix('%')
+            .and_then(css::number)
+            .filter(|p| p.is_finite() && *p >= 0.0)
+            .map(|p| Some(DefiniteLength::Fraction(percentage(p / 100.0))))
+            .ok_or(StyleError::InvalidValue),
+    }
+}
+
 fn color(v: StyleValue<'_>) -> Result<Option<Color>, StyleError> {
     match v {
         StyleValue::Str(s) => Color::parse(s).map(Some).ok_or(StyleError::InvalidValue),
@@ -3769,6 +4005,36 @@ impl StyleKey {
             (K::FontSize, Len::Pct(f)) if f >= 0.0 => {
                 PropertyValue::FontSize(None, Some(OrderedFloat(f)))
             }
+            (K::BorderRadius, Len::Px(n)) if n.is_finite() => {
+                PropertyValue::CornerRadius(DefiniteLength::from(px(n)))
+            }
+            (K::BorderRadius, Len::Pct(f)) if f.is_finite() && f >= 0.0 => {
+                PropertyValue::CornerRadius(DefiniteLength::Fraction(percentage(f)))
+            }
+            (
+                K::BorderTopLeftRadius
+                | K::BorderTopRightRadius
+                | K::BorderBottomRightRadius
+                | K::BorderBottomLeftRadius
+                | K::BorderTopStartRadius
+                | K::BorderTopEndRadius
+                | K::BorderBottomEndRadius
+                | K::BorderBottomStartRadius,
+                Len::Px(n),
+            ) if n.is_finite() => PropertyValue::OptCornerRadius(Some(DefiniteLength::from(px(n)))),
+            (
+                K::BorderTopLeftRadius
+                | K::BorderTopRightRadius
+                | K::BorderBottomRightRadius
+                | K::BorderBottomLeftRadius
+                | K::BorderTopStartRadius
+                | K::BorderTopEndRadius
+                | K::BorderBottomEndRadius
+                | K::BorderBottomStartRadius,
+                Len::Pct(f),
+            ) if f.is_finite() && f >= 0.0 => {
+                PropertyValue::OptCornerRadius(Some(DefiniteLength::Fraction(percentage(f))))
+            }
             (key, Len::Px(n)) => key.number_value(n)?,
             _ => return Err(StyleError::InvalidValue),
         })
@@ -3951,12 +4217,16 @@ impl StyleKey {
             | K::BorderTopLeftRadius
             | K::BorderTopRightRadius
             | K::BorderBottomRightRadius
-            | K::BorderBottomLeftRadius => PropertyValue::OptPoints(opt_points(value)?),
+            | K::BorderBottomLeftRadius => {
+                PropertyValue::OptCornerRadius(parse_corner_radius(value)?)
+            }
             K::FontSize => {
                 let (points, em) = font_size(value)?;
                 PropertyValue::FontSize(points, em.map(of))
             }
-            K::BorderRadius => PropertyValue::Points(px(number(value, 0.0)?)),
+            K::BorderRadius => PropertyValue::CornerRadius(
+                parse_corner_radius(value)?.unwrap_or_else(|| DefiniteLength::from(Points::ZERO)),
+            ),
             K::BorderStyle | K::OutlineStyle => {
                 // `none` (and `hidden`) draws and lays out no line whatever
                 // the width, set before or after it (CSS).
@@ -4566,6 +4836,45 @@ impl Style {
         }
     }
 
+    /// Writes physical corner `corner` (0 top left, 1 top right, 2 bottom
+    /// right, 3 bottom left) of the view style: fixed points and percentage
+    /// fraction together.
+    fn set_corner_radius(&mut self, r: &Option<DefiniteLength>, corner: usize) {
+        let (points, fraction) = match r {
+            Some(DefiniteLength::Absolute(a)) => {
+                (Some(a.to_points(REM_SIZE)), Some(Percentage(0.0)))
+            }
+            Some(DefiniteLength::Fraction(f)) => (Some(Points::ZERO), Some(*f)),
+            None => (None, None),
+        };
+        let (c, f) = (
+            &mut self.view.corner_radius,
+            &mut self.view.corner_radius_fraction,
+        );
+        let (slot_c, slot_f) = match corner {
+            0 => (&mut c.top_left, &mut f.top_left),
+            1 => (&mut c.top_right, &mut f.top_right),
+            2 => (&mut c.bottom_right, &mut f.bottom_right),
+            _ => (&mut c.bottom_left, &mut f.bottom_left),
+        };
+        *slot_c = points;
+        *slot_f = fraction;
+    }
+
+    /// Sets logical corner `slot` (`0` top start, `1` top end, `2` bottom
+    /// end, `3` bottom start): fixed points and percentage fraction together.
+    fn set_logical_radius(&mut self, slot: usize, r: Option<DefiniteLength>) {
+        let (points, fraction) = match r {
+            Some(DefiniteLength::Absolute(a)) => {
+                (Some(a.to_points(REM_SIZE)), Some(Percentage(0.0)))
+            }
+            Some(DefiniteLength::Fraction(f)) => (Some(Points::ZERO), Some(f)),
+            None => (None, None),
+        };
+        self.logical.radius[slot] = points;
+        self.logical.radius_fraction[slot] = fraction;
+    }
+
     fn record_border_color_order(&mut self, key: StyleKey) {
         match key {
             StyleKey::BorderColor => self.pending.logical_overrides.border_color.override_both(),
@@ -4833,20 +5142,20 @@ impl Style {
                 self.logical.border_color[1] = *c;
                 self.pending.logical_overrides.border_color.clear_slot(1);
             }
-            (K::BorderTopStartRadius, V::OptPoints(r)) => {
-                self.logical.radius[0] = *r;
+            (K::BorderTopStartRadius, V::OptCornerRadius(r)) => {
+                self.set_logical_radius(0, *r);
                 self.pending.logical_overrides.radius_top.clear_slot(0);
             }
-            (K::BorderTopEndRadius, V::OptPoints(r)) => {
-                self.logical.radius[1] = *r;
+            (K::BorderTopEndRadius, V::OptCornerRadius(r)) => {
+                self.set_logical_radius(1, *r);
                 self.pending.logical_overrides.radius_top.clear_slot(1);
             }
-            (K::BorderBottomEndRadius, V::OptPoints(r)) => {
-                self.logical.radius[2] = *r;
+            (K::BorderBottomEndRadius, V::OptCornerRadius(r)) => {
+                self.set_logical_radius(2, *r);
                 self.pending.logical_overrides.radius_bottom.clear_slot(1);
             }
-            (K::BorderBottomStartRadius, V::OptPoints(r)) => {
-                self.logical.radius[3] = *r;
+            (K::BorderBottomStartRadius, V::OptCornerRadius(r)) => {
+                self.set_logical_radius(3, *r);
                 self.pending.logical_overrides.radius_bottom.clear_slot(0);
             }
 
@@ -4854,30 +5163,37 @@ impl Style {
             (K::BackgroundColor, V::Color(c)) => {
                 self.view.background_color = c.unwrap_or(Color::TRANSPARENT)
             }
-            (K::BorderRadius, V::Points(r)) => self.view.border_radius = *r,
-            (K::BorderTopLeftRadius, V::OptPoints(r)) => {
-                self.view.corner_radius.top_left = *r;
+            (K::BorderRadius, V::CornerRadius(r)) => {
+                let (points, fraction) = match *r {
+                    DefiniteLength::Absolute(a) => (a.to_points(REM_SIZE), Percentage(0.0)),
+                    DefiniteLength::Fraction(f) => (Points::ZERO, f),
+                };
+                self.view.border_radius = points;
+                self.view.border_radius_fraction = fraction;
+            }
+            (K::BorderTopLeftRadius, V::OptCornerRadius(r)) => {
+                self.set_corner_radius(r, 0);
                 self.pending
                     .logical_overrides
                     .radius_top
                     .override_side(true);
             }
-            (K::BorderTopRightRadius, V::OptPoints(r)) => {
-                self.view.corner_radius.top_right = *r;
+            (K::BorderTopRightRadius, V::OptCornerRadius(r)) => {
+                self.set_corner_radius(r, 1);
                 self.pending
                     .logical_overrides
                     .radius_top
                     .override_side(false);
             }
-            (K::BorderBottomRightRadius, V::OptPoints(r)) => {
-                self.view.corner_radius.bottom_right = *r;
+            (K::BorderBottomRightRadius, V::OptCornerRadius(r)) => {
+                self.set_corner_radius(r, 2);
                 self.pending
                     .logical_overrides
                     .radius_bottom
                     .override_side(false);
             }
-            (K::BorderBottomLeftRadius, V::OptPoints(r)) => {
-                self.view.corner_radius.bottom_left = *r;
+            (K::BorderBottomLeftRadius, V::OptCornerRadius(r)) => {
+                self.set_corner_radius(r, 3);
                 self.pending
                     .logical_overrides
                     .radius_bottom
@@ -6448,7 +6764,10 @@ mod tests {
             .unwrap();
         s.set("borderRadius", StyleValue::Number(10.0)).unwrap();
         let r = s.view.radii();
-        assert_eq!(r.to_array(), [px(4.0), px(10.0), px(10.0), px(10.0)]);
+        assert_eq!(
+            r.to_array().map(|c| c.width),
+            [px(4.0), px(10.0), px(10.0), px(10.0)]
+        );
         assert_eq!(r.shared(), None);
         s.set("borderTopLeftRadius", StyleValue::Null).unwrap();
         assert_eq!(s.view.radii().shared(), Some(px(10.0)));
@@ -6457,8 +6776,8 @@ mod tests {
     #[test]
     fn shared_radius_ignores_square_corners() {
         let r = CornerRadii {
-            top_left: px(12.0),
-            top_right: px(12.0),
+            top_left: size(px(12.0), px(12.0)),
+            top_right: size(px(12.0), px(12.0)),
             ..CornerRadii::default()
         };
         assert_eq!(r.shared(), Some(px(12.0)));
@@ -6470,18 +6789,291 @@ mod tests {
     fn radii_fit_the_box() {
         // 100 + 300 on a 200 wide box: everything scales by 0.5.
         let r = CornerRadii {
-            top_left: px(100.0),
-            top_right: px(300.0),
-            bottom_right: px(0.0),
-            bottom_left: px(0.0),
+            top_left: size(px(100.0), px(100.0)),
+            top_right: size(px(300.0), px(300.0)),
+            bottom_right: size(px(0.0), px(0.0)),
+            bottom_left: size(px(0.0), px(0.0)),
             continuous: false,
         }
         .fit(size(px(200.0), px(1000.0)));
-        assert_eq!(r.to_array(), [px(50.0), px(150.0), px(0.0), px(0.0)]);
+        assert_eq!(
+            r.to_array().map(|c| c.width),
+            [px(50.0), px(150.0), px(0.0), px(0.0)]
+        );
         let fits = CornerRadii::all(px(10.0));
         assert_eq!(fits.fit(size(px(100.0), px(100.0))), fits);
         assert_eq!(fits.inset(px(4.0)), CornerRadii::all(px(6.0)));
         assert_eq!(fits.inset(px(40.0)), CornerRadii::all(px(0.0)));
+    }
+
+    #[test]
+    fn percentage_border_radius_resolves_against_the_box() {
+        use StyleValue::Str;
+        let mut s = Style::default();
+        s.set("borderRadius", Str("50%")).unwrap();
+        assert_eq!(s.view.border_radius_fraction, percentage(0.5));
+        assert!(s.view.radii().is_zero());
+        let r = s.view.radii_for(size(px(200.0), px(100.0)));
+        assert_eq!(
+            r.to_array().map(|c| (c.width, c.height)),
+            [(px(100.0), px(50.0)); 4]
+        );
+        assert!(!r.is_circular());
+        assert_eq!(r.shared(), None);
+        let r = s.view.radii_for(size(px(100.0), px(100.0)));
+        assert_eq!(
+            r.to_array().map(|c| (c.width, c.height)),
+            [(px(50.0), px(50.0)); 4]
+        );
+        assert_eq!(r.shared(), Some(px(50.0)));
+        assert!(r.is_circular());
+
+        let mut s = Style::default();
+        s.set("borderRadius", Str("100%")).unwrap();
+        let r = s.view.radii_for(size(px(200.0), px(100.0)));
+        assert_eq!(
+            r.to_array().map(|c| (c.width, c.height)),
+            [(px(100.0), px(50.0)); 4]
+        );
+        let r = s.view.radii_for(size(px(200.0), px(0.0)));
+        assert!(r.is_zero());
+        assert_eq!(
+            r.to_array().map(|c| (c.width, c.height)),
+            [(px(0.0), px(0.0)); 4]
+        );
+    }
+
+    #[test]
+    fn percentage_and_fixed_corner_radii_mix_and_reset() {
+        use StyleValue::{Null, Number, Str};
+        let mut s = Style::default();
+        s.set("borderRadius", Str("50%")).unwrap();
+        s.set("borderTopLeftRadius", Number(8.0)).unwrap();
+        assert_eq!(s.view.corner_radius.top_left, Some(px(8.0)));
+        assert_eq!(
+            s.view.corner_radius_fraction.top_left,
+            Some(percentage(0.0))
+        );
+        let r = s.view.radii_for(size(px(200.0), px(100.0)));
+        assert_eq!(
+            r.to_array().map(|c| (c.width, c.height)),
+            [
+                (px(8.0), px(8.0)),
+                (px(100.0), px(50.0)),
+                (px(100.0), px(50.0)),
+                (px(100.0), px(50.0)),
+            ]
+        );
+        s.set("borderTopLeftRadius", Null).unwrap();
+        assert_eq!(s.view.corner_radius.top_left, None);
+        assert_eq!(s.view.corner_radius_fraction.top_left, None);
+        assert_eq!(
+            s.view.radii_for(size(px(200.0), px(100.0))).to_array(),
+            [size(px(100.0), px(50.0)); 4]
+        );
+
+        let mut s = Style::default();
+        s.set("borderRadius", Number(12.0)).unwrap();
+        s.set("borderTopLeftRadius", Str("50%")).unwrap();
+        let r = s.view.radii_for(size(px(200.0), px(100.0)));
+        assert_eq!(
+            r.to_array().map(|c| (c.width, c.height)),
+            [
+                (px(100.0), px(50.0)),
+                (px(12.0), px(12.0)),
+                (px(12.0), px(12.0)),
+                (px(12.0), px(12.0)),
+            ]
+        );
+        s.set("borderTopLeftRadius", Null).unwrap();
+        assert_eq!(
+            s.view.radii_for(size(px(200.0), px(100.0))).to_array(),
+            [size(px(12.0), px(12.0)); 4]
+        );
+        s.set("borderRadius", Null).unwrap();
+        assert_eq!(s.view.border_radius, px(0.0));
+        assert_eq!(s.view.border_radius_fraction, percentage(0.0));
+    }
+
+    #[test]
+    fn logical_corner_radii_follow_direction_with_percentages() {
+        use StyleValue::{Number, Str};
+        let resolve = |s: &Style, rtl: bool| {
+            let mut layout = s.layout.clone();
+            let mut view = s.view.clone();
+            let mut env = s.pending.env;
+            apply_direction(
+                &mut layout,
+                &mut view,
+                &s.logical,
+                &s.pending.logical_overrides,
+                Some(&mut env),
+                rtl,
+            );
+            view
+        };
+        let mut s = Style::default();
+        s.set("borderRadius", Number(12.0)).unwrap();
+        s.set("borderTopStartRadius", Str("50%")).unwrap();
+        let ltr = resolve(&s, false);
+        let rtl = resolve(&s, true);
+        assert_eq!(ltr.corner_radius.top_left, Some(Points::ZERO));
+        assert_eq!(ltr.corner_radius_fraction.top_left, Some(percentage(0.5)));
+        assert_eq!(ltr.corner_radius.top_right, None);
+        assert_eq!(ltr.corner_radius_fraction.top_right, None);
+        assert_eq!(rtl.corner_radius.top_right, Some(Points::ZERO));
+        assert_eq!(rtl.corner_radius_fraction.top_right, Some(percentage(0.5)));
+        assert_eq!(rtl.corner_radius.top_left, None);
+        assert_eq!(
+            ltr.radii_for(size(px(200.0), px(100.0))).to_array(),
+            [
+                size(px(100.0), px(50.0)),
+                size(px(12.0), px(12.0)),
+                size(px(12.0), px(12.0)),
+                size(px(12.0), px(12.0)),
+            ]
+        );
+        assert_eq!(
+            rtl.radii_for(size(px(200.0), px(100.0))).to_array(),
+            [
+                size(px(12.0), px(12.0)),
+                size(px(100.0), px(50.0)),
+                size(px(12.0), px(12.0)),
+                size(px(12.0), px(12.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_corner_radii_are_rejected() {
+        use StyleValue::Str;
+        let bad = ["-10%", "10px", "auto", "NaN%", "inf%", "-inf%", "1e40%"];
+        for v in bad {
+            assert_eq!(
+                Style::default().set("borderRadius", Str(v)),
+                Err(StyleError::InvalidValue),
+                "borderRadius: {v}"
+            );
+            assert_eq!(
+                Style::default().set("borderTopLeftRadius", Str(v)),
+                Err(StyleError::InvalidValue),
+                "borderTopLeftRadius: {v}"
+            );
+        }
+        for key in [
+            StyleKey::BorderRadius,
+            StyleKey::BorderTopLeftRadius,
+            StyleKey::BorderTopStartRadius,
+        ] {
+            assert_eq!(
+                key.length_value(crate::geometry::Length::Auto),
+                Err(StyleError::InvalidValue),
+                "{key:?}"
+            );
+            assert_eq!(
+                key.length_value(relative(-0.25).into()),
+                Err(StyleError::InvalidValue),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn corner_radii_elliptical_helpers() {
+        let c = |w: f32, h: f32| size(px(w), px(h));
+        let mixed = CornerRadii::elliptical(Corners {
+            top_left: c(20.0, 10.0),
+            top_right: c(10.0, 20.0),
+            bottom_right: c(20.0, 10.0),
+            bottom_left: c(10.0, 20.0),
+        });
+        assert!(!mixed.is_circular());
+        assert_eq!(mixed.shared(), None);
+        assert_eq!(mixed.uniform(), None);
+
+        let ellipse = CornerRadii::elliptical(Corners::all(c(80.0, 40.0)));
+        assert_eq!(ellipse.shared(), None);
+        assert_eq!(ellipse.uniform(), Some(c(80.0, 40.0)));
+        let fitted = ellipse.fit(size(px(100.0), px(50.0)));
+        assert_eq!(fitted.uniform(), Some(c(50.0, 25.0)));
+        assert_eq!(fitted.to_array(), [c(50.0, 25.0); 4]);
+        assert!(!fitted.is_circular());
+
+        let circular = CornerRadii::all(px(12.0));
+        assert!(circular.is_circular());
+        assert_eq!(circular.shared(), Some(px(12.0)));
+        assert_eq!(circular.uniform(), Some(c(12.0, 12.0)));
+        let degenerate = CornerRadii {
+            top_left: c(12.0, 12.0),
+            top_right: c(5.0, 0.0),
+            bottom_right: c(0.0, 0.0),
+            bottom_left: c(0.0, 0.0),
+            continuous: false,
+        };
+        assert!(!degenerate.is_zero());
+        assert_eq!(degenerate.shared(), Some(px(12.0)));
+        assert_eq!(degenerate.uniform(), None);
+        let one_axis = CornerRadii::elliptical(Corners::all(c(0.0, 10.0)));
+        assert!(one_axis.is_zero());
+        assert_eq!(one_axis.uniform(), Some(Size::default()));
+
+        let inset = mixed.inset(px(5.0));
+        assert_eq!(
+            inset,
+            CornerRadii::elliptical(Corners {
+                top_left: c(15.0, 5.0),
+                top_right: c(5.0, 15.0),
+                bottom_right: c(15.0, 5.0),
+                bottom_left: c(5.0, 15.0),
+            })
+        );
+        let small = CornerRadii::elliptical(Corners {
+            top_left: c(20.0, 10.0),
+            top_right: c(3.0, 20.0),
+            bottom_right: c(20.0, 3.0),
+            bottom_left: c(10.0, 20.0),
+        })
+        .inset(px(5.0));
+        assert_eq!(small.top_right, Size::default());
+        assert_eq!(small.bottom_right, Size::default());
+
+        let edges = Edges {
+            top: px(2.0),
+            right: px(6.0),
+            bottom: px(3.0),
+            left: px(4.0),
+        };
+        let inset_edges = mixed.inset_edges(edges);
+        assert_eq!(
+            inset_edges,
+            CornerRadii::elliptical(Corners {
+                top_left: c(16.0, 8.0),
+                top_right: c(4.0, 18.0),
+                bottom_right: c(14.0, 7.0),
+                bottom_left: c(6.0, 17.0),
+            })
+        );
+
+        let outset = CornerRadii::elliptical(Corners {
+            top_left: c(10.0, 5.0),
+            top_right: c(0.0, 0.0),
+            bottom_right: c(4.0, 4.0),
+            bottom_left: c(0.0, 0.0),
+        })
+        .outset(px(2.0));
+        assert_eq!(outset.top_left, c(12.0, 7.0));
+        assert_eq!(outset.top_right, Size::default());
+        assert_eq!(outset.bottom_right, c(6.0, 6.0));
+        assert_eq!(outset.bottom_left, Size::default());
+
+        let continuous = CornerRadii {
+            continuous: true,
+            ..CornerRadii::all(px(10.0))
+        };
+        assert!(continuous.inset(px(2.0)).continuous);
+        assert!(continuous.inset_edges(Edges::all(px(2.0))).continuous);
+        assert!(continuous.outset(px(2.0)).continuous);
+        assert!(continuous.fit(size(px(10.0), px(10.0))).continuous);
     }
 
     #[test]
@@ -7208,11 +7800,11 @@ mod tests {
         let (_, ltr_v, _) = resolve(&s, false);
         let (_, rtl_v, _) = resolve(&s, true);
         assert_eq!(
-            ltr_v.radii().to_array(),
+            ltr_v.radii().to_array().map(|c| c.width),
             [px(10.0), px(3.0), px(10.0), px(2.0)]
         );
         assert_eq!(
-            rtl_v.radii().to_array(),
+            rtl_v.radii().to_array().map(|c| c.width),
             [px(7.0), px(3.0), px(6.0), px(2.0)]
         );
 

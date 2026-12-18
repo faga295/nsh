@@ -1054,6 +1054,7 @@ class Box extends ViewGroup implements Node, NshView.ShaderFrames {
         }
         if (content != null) {
             System.arraycopy(decor.radii, 0, content.decor.radii, 0, 4);
+            System.arraycopy(decor.radiiFractions, 0, content.decor.radiiFractions, 0, 4);
             content.decor.continuous = decor.continuous;
             content.clip = true;
             content.decor.clip(content, true);
@@ -1422,12 +1423,13 @@ class Box extends ViewGroup implements Node, NshView.ShaderFrames {
     /** Updates {@link #outside} for `shape`; false where the paths could not be made. */
     private boolean outside(Path shape, float inset) {
         float w = getWidth(), h = getHeight();
-        float[] key = {w, h, inset, decor.radii[0], decor.radii[1], decor.radii[2], decor.radii[3]};
+        float[] key = {w, h, inset, decor.radii[0], decor.radii[1], decor.radii[2], decor.radii[3],
+                decor.radiiFractions[0], decor.radiiFractions[1], decor.radiiFractions[2], decor.radiiFractions[3]};
         if (eraser != null && outside != null && java.util.Arrays.equals(key, outsideFor)) return true;
         if (outside == null) {
             outside = new Path[4];
             edges = new float[8];
-            outsideFor = new float[7];
+            outsideFor = new float[11];
         }
         float left = inset, top = inset, right = w - inset, bottom = h - inset;
         float cx = (left + right) / 2, cy = (top + bottom) / 2;

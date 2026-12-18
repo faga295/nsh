@@ -31,7 +31,7 @@ use std::{cell::RefCell, collections::VecDeque};
 
 use gtk4::{self as gtk, gdk, graphene, gsk, prelude::*};
 use nsh_core::{
-    BorderStyle, Color, Filter, Gradient, GradientKind, GradientSize,
+    BorderStyle, Color, CornerRadii, Edges, Filter, Gradient, GradientKind, GradientSize,
     geometry::{Corners, Percentage, Points, Radians, Size, bounds, deg, point, size},
     shape::{self, Segment},
 };
@@ -75,15 +75,17 @@ struct Shape {
 }
 
 impl Shape {
-    /// A box whose corners have one radius each.
-    fn new(rect: (f32, f32, f32, f32), radii: [f32; 4], continuous: bool) -> Self {
+    /// A box whose corners have these radii.
+    fn new(rect: (f32, f32, f32, f32), radii: CornerRadii, continuous: bool) -> Self {
         let (x, y, w, h) = rect;
         Self {
             x,
             y,
             w,
             h,
-            radii: radii.map(|r| (r.max(0.0), r.max(0.0))),
+            radii: radii
+                .to_array()
+                .map(|r| (r.width.0.max(0.0), r.height.0.max(0.0))),
             continuous,
         }
     }
@@ -92,7 +94,7 @@ impl Shape {
     /// GSK's cheaper rounded nodes.
     fn of(state: &ViewState) -> Option<Self> {
         let radii = state.radii();
-        (state.style.continuous_corners && radii.iter().any(|&r| r > 0.0)).then(|| {
+        (state.style.continuous_corners && !radii.is_zero()).then(|| {
             let (w, h) = (state.frame.size.width.0, state.frame.size.height.0);
             Self::new((0.0, 0.0, w, h), radii, true)
         })
@@ -715,7 +717,7 @@ pub(crate) fn draw_background(
     let bg = state.background();
     let gradients = effects.map_or(&[][..], |e| &e.background_images[..]);
     if !bg.is_transparent() || !gradients.is_empty() {
-        let round = radii.iter().any(|&r| r > 0.0);
+        let round = !radii.is_zero();
         if let Some(shape) = &shape {
             snapshot.push_fill(&shape.path(), gsk::FillRule::Winding);
         } else if round {
@@ -788,22 +790,22 @@ pub(crate) fn draw_border(snapshot: &gtk::Snapshot, state: &ViewState) {
         }
         let rect = graphene::Rect::new(-d, -d, ow, oh);
         if o.style == BorderStyle::Solid && continuous {
-            let outer = Shape::new((-d, -d, ow, oh), radii.map(|r| grown(r, d)), true);
+            let outer = Shape::new((-d, -d, ow, oh), radii.outset(Points(d)), true);
             let inner = Shape::new(
                 (-d + width, -d + width, ow - 2.0 * width, oh - 2.0 * width),
-                radii.map(|r| grown(r, d - width)),
+                radii.outset(Points(o.offset.0)),
                 true,
             );
             snapshot.append_fill(&outer.ring(&inner), gsk::FillRule::EvenOdd, &rgba(o.color));
         } else if o.style == BorderStyle::Solid {
             let c = rgba(o.color);
-            let outer = rounded(rect, radii.map(|r| grown(r, d)));
+            let outer = rounded(rect, radii.outset(Points(d)));
             snapshot.append_border(&outer, &[width; 4], &[c, c, c, c]);
         } else {
             let half = width / 2.0;
             let line = Shape::new(
                 (-d + half, -d + half, ow - width, oh - width),
-                radii.map(|r| grown(r, d - half)),
+                radii.outset(Points(d - half)),
                 continuous,
             );
             stroke(snapshot, &line, width, o.style, &rgba(o.color));
@@ -811,14 +813,9 @@ pub(crate) fn draw_border(snapshot: &gtk::Snapshot, state: &ViewState) {
     }
 }
 
-/// A corner radius `d` points further out (CSS: only rounded corners grow).
-fn grown(r: f32, d: f32) -> f32 {
-    if r > 0.0 { (r + d).max(0.0) } else { 0.0 }
-}
-
 /// The padding box (inside the borders); its corners are the outer ones
 /// less the borders' widths on each axis, elliptical where they differ.
-fn padding_box(w: f32, h: f32, radii: [f32; 4], widths: [f32; 4]) -> gsk::RoundedRect {
+fn padding_box(w: f32, h: f32, radii: CornerRadii, widths: [f32; 4]) -> gsk::RoundedRect {
     let [top, right, bottom, left] = widths;
     let rect = graphene::Rect::new(
         left,
@@ -826,33 +823,34 @@ fn padding_box(w: f32, h: f32, radii: [f32; 4], widths: [f32; 4]) -> gsk::Rounde
         (w - left - right).max(0.0),
         (h - top - bottom).max(0.0),
     );
-    let c = |r: f32, x: f32, y: f32| graphene::Size::new((r - x).max(0.0), (r - y).max(0.0));
-    gsk::RoundedRect::new(
-        rect,
-        c(radii[0], left, top),
-        c(radii[1], right, top),
-        c(radii[2], right, bottom),
-        c(radii[3], left, bottom),
-    )
+    let inner = radii.inset_edges(Edges {
+        top: Points(top),
+        right: Points(right),
+        bottom: Points(bottom),
+        left: Points(left),
+    });
+    rounded(rect, inner)
 }
 
 /// [`padding_box`] as a continuous [`Shape`].
-fn padding_shape(w: f32, h: f32, radii: [f32; 4], widths: [f32; 4]) -> Shape {
+fn padding_shape(w: f32, h: f32, radii: CornerRadii, widths: [f32; 4]) -> Shape {
     let [top, right, bottom, left] = widths;
-    let c = |r: f32, x: f32, y: f32| ((r - x).max(0.0), (r - y).max(0.0));
-    Shape {
-        x: left,
-        y: top,
-        w: (w - left - right).max(0.0),
-        h: (h - top - bottom).max(0.0),
-        radii: [
-            c(radii[0], left, top),
-            c(radii[1], right, top),
-            c(radii[2], right, bottom),
-            c(radii[3], left, bottom),
-        ],
-        continuous: true,
-    }
+    let inner = radii.inset_edges(Edges {
+        top: Points(top),
+        right: Points(right),
+        bottom: Points(bottom),
+        left: Points(left),
+    });
+    Shape::new(
+        (
+            left,
+            top,
+            (w - left - right).max(0.0),
+            (h - top - bottom).max(0.0),
+        ),
+        inner,
+        true,
+    )
 }
 
 /// Draws each side of a border in turn: `draw` with the side's width and
@@ -922,7 +920,7 @@ fn draw_borders(snapshot: &gtk::Snapshot, state: &ViewState, outline: &gsk::Roun
         let half = bw / 2.0;
         Shape::new(
             (half, half, (w - bw).max(0.0), (h - bw).max(0.0)),
-            radii.map(|r| (r - half).max(0.0)),
+            radii.inset(Points(half)),
             continuous,
         )
     };
@@ -1357,7 +1355,11 @@ mod tests {
                     [(20.0, 8.0, RED), (25.0, 8.0, RED), (25.0, 12.0, BLUE)]
                 {
                     let key = ContinuousShadow {
-                        shape: Shape::new((0.0, 0.0, 200.0, 100.0), [radius; 4], true),
+                        shape: Shape::new(
+                            (0.0, 0.0, 200.0, 100.0),
+                            CornerRadii::all(Points(radius)),
+                            true,
+                        ),
                         color: rgba(color),
                         params: (1.0, 2.0, 0.0, blur),
                         inset,
@@ -1402,7 +1404,11 @@ mod tests {
             // first size it is GSK's outset shadow, never an offscreen render
             // per frame; drawn again at a size that held still, it is baked.
             let resized = |width: f32| ContinuousShadow {
-                shape: Shape::new((0.0, 0.0, width, 100.0), [20.0; 4], true),
+                shape: Shape::new(
+                    (0.0, 0.0, width, 100.0),
+                    CornerRadii::all(Points(20.0)),
+                    true,
+                ),
                 color: rgba(RED),
                 params: (-3.0, 0.0, 0.0, 18.0),
                 inset: false,
@@ -1432,7 +1438,11 @@ mod tests {
             view.allocate(200, 100, -1, Some(gsk::Transform::new().scale(1.5, 1.5)));
             let drawing = gtk::Snapshot::new();
             ContinuousShadow {
-                shape: Shape::new((0.0, 0.0, 200.0, 100.0), [20.0; 4], true),
+                shape: Shape::new(
+                    (0.0, 0.0, 200.0, 100.0),
+                    CornerRadii::all(Points(20.0)),
+                    true,
+                ),
                 color: rgba(RED),
                 params: (1.0, 2.0, 0.0, 8.0),
                 inset: false,
@@ -1489,6 +1499,7 @@ mod tests {
                     (2.0, (0.5, 0.25), [24.0, 0.0, 12.0, 60.0]),
                     (1.6, (0.0, 0.0), [100.0; 4]),
                 ] {
+                    let radii = CornerRadii::circular(radii.map(Points).into());
                     let shape = Shape::new((0.0, 0.0, 300.0, 180.0), radii, true);
                     let render = |draw: &dyn Fn(&gtk::Snapshot)| {
                         let drawing = gtk::Snapshot::new();
@@ -1552,7 +1563,11 @@ mod tests {
     fn equal_shapes_reuse_paths_and_changed_geometry_does_not() {
         use gtk::glib::translate::ToGlibPtr;
 
-        let shape = Shape::new((0.0, 0.0, 200.0, 100.0), [20.0; 4], true);
+        let shape = Shape::new(
+            (0.0, 0.0, 200.0, 100.0),
+            CornerRadii::all(Points(20.0)),
+            true,
+        );
         let first = shape.path();
         let same = shape.path();
         let pointer = |p: &gsk::Path| -> *mut gsk::ffi::GskPath { p.to_glib_none().0 };
@@ -1575,9 +1590,13 @@ mod tests {
     #[test]
     fn continuous_corners_ease_into_the_edges() {
         let inside = |continuous, x, y| {
-            Shape::new((0.0, 0.0, 200.0, 100.0), [20.0; 4], continuous)
-                .path()
-                .in_fill(&graphene::Point::new(x, y), gsk::FillRule::Winding)
+            Shape::new(
+                (0.0, 0.0, 200.0, 100.0),
+                CornerRadii::all(Points(20.0)),
+                continuous,
+            )
+            .path()
+            .in_fill(&graphene::Point::new(x, y), gsk::FillRule::Winding)
         };
         // Just inside the top edge, where a quarter circle has already met it
         // and the continuous curve is still coming down to it.

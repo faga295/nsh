@@ -23,6 +23,8 @@ final class Decor extends Drawable {
     int fill;
     /** Top left, top right, bottom right, bottom left. */
     final float[] radii = new float[4];
+    /** Percentage radius fractions per corner (of width for x, height for y), top left to bottom left. */
+    final float[] radiiFractions = new float[4];
     /** `borderCurve: "continuous"`. */
     boolean continuous;
     /** Top, right, bottom, left (px). */
@@ -271,11 +273,16 @@ final class Decor extends Drawable {
 
     /** One circular radius: the outline is a plain round rect. */
     boolean uniformRadius() {
-        return !continuous && radii[0] == radii[1] && radii[1] == radii[2] && radii[2] == radii[3];
+        return !continuous && !hasPercentageRadii()
+                && radii[0] == radii[1] && radii[1] == radii[2] && radii[2] == radii[3];
+    }
+
+    boolean hasPercentageRadii() {
+        return radiiFractions[0] > 0 || radiiFractions[1] > 0 || radiiFractions[2] > 0 || radiiFractions[3] > 0;
     }
 
     boolean rounded() {
-        return radii[0] > 0 || radii[1] > 0 || radii[2] > 0 || radii[3] > 0;
+        return radii[0] > 0 || radii[1] > 0 || radii[2] > 0 || radii[3] > 0 || hasPercentageRadii();
     }
 
     /** The rounded outline of `bounds`, inset by `inset`. */
@@ -285,9 +292,11 @@ final class Decor extends Drawable {
         float[] c = corners();
         float[] fitted = fit(bounds);
         for (int i = 0; i < 4; i++) {
-            float rad = Math.max(0, fitted[i] - inset);
-            c[i * 2] = rad;
-            c[i * 2 + 1] = rad;
+            float rx = Math.max(0, fitted[i * 2] - inset);
+            float ry = Math.max(0, fitted[i * 2 + 1] - inset);
+            if (rx <= 0 || ry <= 0) rx = ry = 0;
+            c[i * 2] = rx;
+            c[i * 2 + 1] = ry;
         }
         out.reset();
         roundedRect(out, r, c, continuous);
@@ -324,7 +333,7 @@ final class Decor extends Drawable {
         for (int i = 0; i < 4; i++) {
             double[] s = specs[i];
             double r = Math.max(s[6], s[7]);
-            if (r <= 0) {
+            if (s[6] <= 0 || s[7] <= 0) {
                 if (i == 0) out.moveTo((float) s[0], (float) s[1]);
                 else out.lineTo((float) s[0], (float) s[1]);
                 continue;
@@ -381,17 +390,30 @@ final class Decor extends Drawable {
 
     private float[] fitted;
 
-    /** Radii scaled down so adjacent corners do not overlap (CSS). */
+    /**
+     * Corner radii resolved against `b` and scaled down so adjacent corners
+     * do not overlap (CSS): horizontal and vertical radius per corner, top
+     * left clockwise.
+     */
     private float[] fit(Rect b) {
-        if (fitted == null) fitted = new float[4];
+        if (fitted == null) fitted = new float[8];
         float w = b.width(), h = b.height();
+        float[] c = fitted;
+        for (int i = 0; i < 4; i++) {
+            float rx = Math.max(0, radii[i] + radiiFractions[i] * w);
+            float ry = Math.max(0, radii[i] + radiiFractions[i] * h);
+            if (rx <= 0 || ry <= 0) rx = ry = 0;
+            c[i * 2] = rx;
+            c[i * 2 + 1] = ry;
+        }
         float f = 1;
-        f = Math.min(f, ratio(w, radii[0], radii[1]));
-        f = Math.min(f, ratio(w, radii[3], radii[2]));
-        f = Math.min(f, ratio(h, radii[0], radii[3]));
-        f = Math.min(f, ratio(h, radii[1], radii[2]));
-        for (int i = 0; i < 4; i++) fitted[i] = radii[i] * f;
-        return fitted;
+        f = Math.min(f, ratio(w, c[0], c[2]));
+        f = Math.min(f, ratio(w, c[6], c[4]));
+        f = Math.min(f, ratio(h, c[1], c[7]));
+        f = Math.min(f, ratio(h, c[3], c[5]));
+        f = Math.max(0, f);
+        for (int i = 0; i < 8; i++) c[i] *= f;
+        return c;
     }
 
     private static float ratio(float side, float a, float b) {
@@ -739,18 +761,20 @@ final class Decor extends Drawable {
         float[] r = fit(b).clone();
         // Continuous corners keep their full smoothing over 1.6 radii.
         float k = continuous ? 1.6f : 1f;
-        int left = (int) Math.ceil((Math.max(r[0], r[3]) + m) * k + borderWidths[3]);
-        int right = (int) Math.ceil((Math.max(r[1], r[2]) + m) * k + borderWidths[1]);
-        int top = (int) Math.ceil((Math.max(r[0], r[1]) + m) * k + borderWidths[0]);
-        int bottom = (int) Math.ceil((Math.max(r[3], r[2]) + m) * k + borderWidths[2]);
+        int left = (int) Math.ceil((Math.max(r[0], r[6]) + m) * k + borderWidths[3]);
+        int right = (int) Math.ceil((Math.max(r[2], r[4]) + m) * k + borderWidths[1]);
+        int top = (int) Math.ceil((Math.max(r[1], r[3]) + m) * k + borderWidths[0]);
+        int bottom = (int) Math.ceil((Math.max(r[7], r[5]) + m) * k + borderWidths[2]);
         int w = b.width(), h = b.height();
-        boolean wide = w > left + right + 2, tall = h > top + bottom + 2;
+        boolean percentage = hasPercentageRadii();
+        boolean wide = !percentage && w > left + right + 2, tall = !percentage && h > top + bottom + 2;
         int sw = wide ? left + right + 2 : w, sh = tall ? top + bottom + 2 : h;
         if (sw <= 0 || sh <= 0) return;
 
         StringBuilder key = new StringBuilder(inset ? "i" : "o");
         key.append(sw).append(',').append(sh).append(',').append(continuous);
         for (float v : r) key.append(',').append(v);
+        for (float v : radiiFractions) key.append(',').append(v);
         if (inset) for (float v : borderWidths) key.append(',').append(v);
         for (float v : boxShadows) key.append(',').append(v);
         for (int c : boxShadowColors) key.append(',').append(c);
@@ -906,12 +930,13 @@ final class Decor extends Drawable {
         float[] r = fit(b).clone();
         // Continuous corners keep their full smoothing over 1.6 radii.
         float k = continuous ? 1.6f : 1f;
-        int left = units((Math.max(r[0], r[3]) + m) * k + borderWidths[3], u);
-        int right = units((Math.max(r[1], r[2]) + m) * k + borderWidths[1], u);
-        int top = units((Math.max(r[0], r[1]) + m) * k + borderWidths[0], u);
-        int bottom = units((Math.max(r[3], r[2]) + m) * k + borderWidths[2], u);
+        int left = units((Math.max(r[0], r[6]) + m) * k + borderWidths[3], u);
+        int right = units((Math.max(r[2], r[4]) + m) * k + borderWidths[1], u);
+        int top = units((Math.max(r[1], r[3]) + m) * k + borderWidths[0], u);
+        int bottom = units((Math.max(r[7], r[5]) + m) * k + borderWidths[2], u);
         int w = b.width(), h = b.height();
-        boolean wide = w > left + right + 2 * u, tall = h > top + bottom + 2 * u;
+        boolean percentage = hasPercentageRadii();
+        boolean wide = !percentage && w > left + right + 2 * u, tall = !percentage && h > top + bottom + 2 * u;
         // An axis too short to have a band is drawn at its size, the bitmap
         // rounded up to whole pixels past its far end (hidden, or past the
         // shadow's reach).
@@ -922,8 +947,8 @@ final class Decor extends Drawable {
         // that side's slice, so a corner's square shows that corner alone.
         Rect e = inset ? padding(b) : b, es = inset ? padding(small) : small;
         float[] er = fit(e);
-        int cl = curve(Math.max(er[0], er[3]), k), cr = curve(Math.max(er[1], er[2]), k);
-        int ct = curve(Math.max(er[0], er[1]), k), cb = curve(Math.max(er[3], er[2]), k);
+        int cl = curve(Math.max(er[0], er[6]), k), cr = curve(Math.max(er[2], er[4]), k);
+        int ct = curve(Math.max(er[1], er[3]), k), cb = curve(Math.max(er[7], er[5]), k);
         boolean squares = !clipped && cl + cr > 0 && ct + cb > 0;
         int bw = units(sw + 2 * m, u) / u, bh = units(sh + 2 * m, u) / u;
         // A shadow far larger than its box (a spread of the screen's size) is drawn as before.
@@ -932,7 +957,8 @@ final class Decor extends Drawable {
 
         StringBuilder key = new StringBuilder("l");
         key.append(sw).append(',').append(sh).append(',').append(continuous);
-        for (float v : radii) key.append(',').append(v);
+        for (float v : r) key.append(',').append(v);
+        for (float v : radiiFractions) key.append(',').append(v);
         for (float v : borderWidths) key.append(',').append(v);
         for (int j = i; j < i + 5; j++) key.append(',').append(boxShadows[j]);
         key.append(',').append(boxShadowColors[n]);
@@ -1079,9 +1105,11 @@ final class Decor extends Drawable {
         r.set(b.left - d, b.top - d, b.right + d, b.bottom + d);
         float[] c = corners();
         for (int i = 0; i < 4; i++) {
-            float rad = fitted[i] > 0 ? Math.max(0, fitted[i] + d) : 0;
-            c[i * 2] = rad;
-            c[i * 2 + 1] = rad;
+            float rx = fitted[i * 2] > 0 && fitted[i * 2 + 1] > 0 ? Math.max(0, fitted[i * 2] + d) : 0;
+            float ry = fitted[i * 2] > 0 && fitted[i * 2 + 1] > 0 ? Math.max(0, fitted[i * 2 + 1] + d) : 0;
+            if (rx <= 0 || ry <= 0) rx = ry = 0;
+            c[i * 2] = rx;
+            c[i * 2 + 1] = ry;
         }
         roundedRect(out, r, c, continuous);
     }
@@ -1422,8 +1450,11 @@ final class Decor extends Drawable {
         if (innerRadii == null) innerRadii = new float[8];
         float[][] corner = {{l, t}, {r, t}, {r, bo}, {l, bo}};
         for (int i = 0; i < 4; i++) {
-            innerRadii[i * 2] = Math.max(0, radii[i] - corner[i][0]);
-            innerRadii[i * 2 + 1] = Math.max(0, radii[i] - corner[i][1]);
+            float rx = Math.max(0, radii[i * 2] - corner[i][0]);
+            float ry = Math.max(0, radii[i * 2 + 1] - corner[i][1]);
+            if (rx <= 0 || ry <= 0) rx = ry = 0;
+            innerRadii[i * 2] = rx;
+            innerRadii[i * 2 + 1] = ry;
         }
         RectF innerBox = rect();
         innerBox.set(b.left + l, b.top + t, b.right - r, b.bottom - bo);

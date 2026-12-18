@@ -246,26 +246,9 @@ impl ViewState {
     }
 
     /// The corner radii (top left, top right, bottom right, bottom left),
-    /// clamped as CSS clamps them to the box.
-    pub(crate) fn radii(&self) -> [f32; 4] {
-        let s = &self.style;
-        let mut r: [f32; 4] = s
-            .corner_radius
-            .to_array()
-            .map(|r| r.unwrap_or(s.border_radius).0);
-        let (w, h) = (self.frame.size.width.0, self.frame.size.height.0);
-        let sums = [r[0] + r[1], r[1] + r[2], r[2] + r[3], r[3] + r[0]];
-        let lens = [w, h, w, h];
-        let f = sums
-            .iter()
-            .zip(lens)
-            .filter(|(s, _)| **s > 0.0)
-            .map(|(s, l)| l / s)
-            .fold(1.0f32, f32::min);
-        if f < 1.0 {
-            r.iter_mut().for_each(|v| *v *= f);
-        }
-        r
+    /// resolved and fitted to the box as CSS clamps them.
+    pub(crate) fn radii(&self) -> nsh_core::CornerRadii {
+        self.style.radii_for(self.frame.size)
     }
 
     /// Widens the damage of its text by [`TEXT_OVERHANG`] with a clear
@@ -316,13 +299,7 @@ impl ViewState {
         {
             return false;
         }
-        let has_radius = self.style.border_radius.0 > 0.0
-            || self
-                .style
-                .corner_radius
-                .to_array()
-                .iter()
-                .any(|r| r.is_some_and(|v| v.0 > 0.0));
+        let has_radius = self.style.has_rounded_corners();
         if self.style.continuous_corners && has_radius {
             return false;
         }
@@ -505,9 +482,17 @@ impl ViewState {
 }
 
 /// A rounded rectangle with radii clockwise from the top left.
-pub(crate) fn rounded(rect: graphene::Rect, r: [f32; 4]) -> gsk::RoundedRect {
-    let s = |v: f32| graphene::Size::new(v.max(0.0), v.max(0.0));
-    gsk::RoundedRect::new(rect, s(r[0]), s(r[1]), s(r[2]), s(r[3]))
+pub(crate) fn rounded(rect: graphene::Rect, r: nsh_core::CornerRadii) -> gsk::RoundedRect {
+    let s = |v: nsh_core::Size<nsh_core::Points>| {
+        graphene::Size::new(v.width.0.max(0.0), v.height.0.max(0.0))
+    };
+    gsk::RoundedRect::new(
+        rect,
+        s(r.top_left),
+        s(r.top_right),
+        s(r.bottom_right),
+        s(r.bottom_left),
+    )
 }
 
 /// Shifts a translation `(dx, dy)` off GTK 4.22's inexact damage path:
@@ -750,7 +735,7 @@ mod imp {
                     r.size.width.0,
                     r.size.height.0,
                 );
-                snapshot.push_rounded_clip(&rounded(rect, radii.to_array().map(|r| r.0)));
+                snapshot.push_rounded_clip(&rounded(rect, radii));
             }
             let filters = crate::decor::push_filters(snapshot, &state);
             let (phase, changed) = self.damage.get();

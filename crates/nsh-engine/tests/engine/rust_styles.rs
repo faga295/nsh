@@ -103,6 +103,44 @@ fn start_root(root: Root) -> (Engine, Receiver<MountBatch>) {
 }
 
 #[component]
+fn PercentageRadii() -> impl IntoElement {
+    view()
+        .w(px(200.0))
+        .h(px(100.0))
+        .rounded(relative(0.5))
+        .child(view().size(px(20.0)).rounded_tl(relative(0.25)))
+}
+
+#[test]
+fn percentage_corner_radii_reach_the_platform() {
+    let (_engine, rx) = start_root(Root::new::<PercentageRadii>(|| ()));
+    let first = seen(&rx);
+    let ellipse = first
+        .styles
+        .iter()
+        .map(|(_, s)| s)
+        .find(|s| s.border_radius_fraction == percentage(0.5))
+        .expect("the percentage radius");
+    assert_eq!(ellipse.border_radius_fraction, percentage(0.5));
+    let radii = ellipse.radii_for(Size::new(px(200.0), px(100.0)));
+    assert_eq!(
+        radii.to_array().map(|c| (c.width, c.height)),
+        [(px(100.0), px(50.0)); 4]
+    );
+    let corner = first
+        .styles
+        .iter()
+        .map(|(_, s)| s)
+        .find(|s| s.corner_radius_fraction.top_left == Some(percentage(0.25)))
+        .expect("the corner percentage");
+    assert_eq!(
+        corner.corner_radius_fraction.top_left,
+        Some(percentage(0.25))
+    );
+    assert_eq!(corner.corner_radius.top_left, Some(nsh_core::Points(0.0)));
+}
+
+#[component]
 fn PositionedRoot() -> impl IntoElement {
     let absolute = signal(false);
     view()

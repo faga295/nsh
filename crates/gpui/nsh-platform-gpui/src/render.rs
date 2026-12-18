@@ -44,7 +44,7 @@ use gpui::{
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, Point, Window, point,
     px, size,
 };
-use nsh_core::{Color, Points};
+use nsh_core::{Color, CornerRadii, Points};
 
 use crate::{
     decor::shape,
@@ -87,6 +87,7 @@ struct Saved {
     matrix: Option<[f32; 20]>,
     rounded: Option<RoundedClip>,
     clip_polygon: Option<Rc<[shape::Pt]>>,
+    polygon_only_clip: bool,
 }
 
 /// The state of one drawing pass.
@@ -114,6 +115,9 @@ pub(crate) struct DrawCx<'a> {
     /// The clip as a convex polygon (window coordinates) when it is
     /// rounded or not axis-aligned: paths are cut to it.
     clip_polygon: Option<Rc<[shape::Pt]>>,
+    /// True when the clip cannot be represented by GPUI's circular quads and
+    /// must stay a polygon.
+    polygon_only_clip: bool,
     saved: Vec<Saved>,
     /// Hosted items drawn in this pass, with their window bounds.
     pub(crate) drawn: Vec<(Rc<dyn Hosted>, Bounds<Pixels>)>,
@@ -143,6 +147,7 @@ impl<'a> DrawCx<'a> {
             matrix: None,
             rounded: None,
             clip_polygon: None,
+            polygon_only_clip: false,
             saved: Vec::new(),
             drawn: Vec::new(),
             measured: None,
@@ -283,6 +288,7 @@ impl<'a> DrawCx<'a> {
         if !self.axis_aligned() {
             let polygon = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
             self.clip_to_polygon(&polygon);
+            self.polygon_only_clip = true;
         }
     }
 
@@ -298,7 +304,7 @@ impl<'a> DrawCx<'a> {
     /// Clips what follows to the rounded rectangle `rect` (current
     /// coordinates): paths exactly, quads and images by rounding their
     /// corners, the rest to its rectangle.
-    pub(crate) fn push_clip_rounded(&mut self, rect: nsh_core::Bounds<Points>, radii: [f32; 4]) {
+    pub(crate) fn push_clip_rounded(&mut self, rect: nsh_core::Bounds<Points>, radii: CornerRadii) {
         self.save();
         let (x, y, w, h) = (
             rect.origin.x.0,
@@ -308,29 +314,43 @@ impl<'a> DrawCx<'a> {
         );
         let b = self.rect(x, y, w, h);
         self.clip = self.clip.intersect(&b);
-        let round = radii.iter().any(|r| *r > 0.0);
+        if radii.is_zero() {
+            return;
+        }
         if self.axis_aligned() {
-            if round {
-                let k = self.transform_scale();
+            let k = self.transform_scale();
+            if radii.is_circular() {
+                let circular = radii.to_array().map(|r| r.width.0.min(r.height.0).max(0.0));
                 self.rounded = Some(RoundedClip {
                     bounds: b,
-                    radii: radii.map(|r| r * k),
+                    radii: circular.map(|r| r * k),
                 });
-                let window = crate::geom::rect(
-                    f32::from(b.origin.x),
-                    f32::from(b.origin.y),
-                    f32::from(b.size.width),
-                    f32::from(b.size.height),
-                );
-                let polygon =
-                    shape::rounded(window, shape::circular(radii.map(|r| r * k)), self.scale);
-                self.intersect_clip_polygon(polygon);
+            } else {
+                self.rounded = None;
+                self.polygon_only_clip = true;
             }
+            let window = crate::geom::rect(
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            );
+            let corners = shape::from_radii(radii).map(|(rx, ry)| (rx * k, ry * k));
+            let polygon = shape::rounded(window, corners, self.scale);
+            self.intersect_clip_polygon(polygon);
         } else {
             let px = self.transform_scale() * self.scale;
-            let polygon = shape::rounded(rect, shape::circular(radii), px);
+            let polygon = shape::rounded(rect, shape::from_radii(radii), px);
             self.clip_to_polygon(&polygon);
+            self.polygon_only_clip = true;
         }
+    }
+
+    /// True when a GPUI quad (or image) is cut to the current clip exactly:
+    /// there is no polygon-only clip (an elliptical or non-axis-aligned
+    /// one) that quads cannot follow.
+    pub(crate) fn rounded_clip_is_compatible(&self) -> bool {
+        !self.polygon_only_clip
     }
 
     /// Cuts the clip polygon to `polygon` (current coordinates, convex).
@@ -391,6 +411,7 @@ impl<'a> DrawCx<'a> {
             matrix: self.matrix,
             rounded: self.rounded,
             clip_polygon: self.clip_polygon.clone(),
+            polygon_only_clip: self.polygon_only_clip,
         });
     }
 
@@ -403,6 +424,7 @@ impl<'a> DrawCx<'a> {
                 self.matrix = s.matrix;
                 self.rounded = s.rounded;
                 self.clip_polygon = s.clip_polygon;
+                self.polygon_only_clip = s.polygon_only_clip;
             }
             None => log::error!("render: pop without push"),
         }
@@ -431,22 +453,27 @@ impl<'a> DrawCx<'a> {
         radius: f32,
         color: Color,
     ) {
-        self.fill_rect(crate::geom::rect(x, y, w, h), [radius; 4], color);
+        self.fill_rect(
+            crate::geom::rect(x, y, w, h),
+            CornerRadii::all(Points(radius)),
+            color,
+        );
     }
 
     /// Fills `rect` (current coordinates) with corner radii (clockwise
     /// from the top left) in `color`: a quad (its corners following the
-    /// rounded clip), or a path when the transform rotates.
+    /// rounded clip), or a path when the transform rotates or the corners
+    /// are elliptical.
     pub(crate) fn fill_rect(
         &mut self,
         rect: nsh_core::Bounds<Points>,
-        radii: [f32; 4],
+        radii: CornerRadii,
         color: Color,
     ) {
         if color.0 & 0xff == 0 || self.culled() {
             return;
         }
-        if self.axis_aligned() {
+        if self.axis_aligned() && radii.is_circular() && self.rounded_clip_is_compatible() {
             let c = self.color(color);
             let b = self.rect(
                 rect.origin.x.0,
@@ -455,7 +482,8 @@ impl<'a> DrawCx<'a> {
                 rect.size.height.0,
             );
             let k = self.transform_scale();
-            let (cut, cut_radii) = self.clip_rounded(b, corners(radii, k));
+            let circular = radii.to_array().map(|r| r.width.0.min(r.height.0).max(0.0));
+            let (cut, cut_radii) = self.clip_rounded(b, corners(circular, k));
             if fits(cut, cut_radii) {
                 let quad = gpui::fill(cut, c).corner_radii(cut_radii);
                 self.paint(|window, _| window.paint_quad(quad));
@@ -464,14 +492,10 @@ impl<'a> DrawCx<'a> {
             // GPUI's quads round each quarter with its own corner's radius
             // only: a corner of the clip larger than half the cut side is
             // filled as a path, cut to the clip exactly.
-            let px = k * self.scale;
-            let polygon = shape::rounded(rect, shape::circular(radii), px);
-            self.fill_contours(&[polygon], color);
-        } else {
-            let px = self.transform_scale() * self.scale;
-            let polygon = shape::rounded(rect, shape::circular(radii), px);
-            self.fill_contours(&[polygon], color);
         }
+        let px = self.transform_scale() * self.scale;
+        let polygon = shape::rounded(rect, shape::from_radii(radii), px);
+        self.fill_contours(&[polygon], color);
     }
 
     /// Fills the contours (current coordinates) with `color`, even-odd (a
@@ -682,7 +706,7 @@ pub(crate) fn draw_view(cx: &mut DrawCx<'_>, view: &NshView, parent: Mat4, local
         cx.push_color_matrix(m);
     }
     if let Some((rect, radii)) = clip_path {
-        cx.push_clip_rounded(rect, radii.to_array().map(|r| r.0));
+        cx.push_clip_rounded(rect, radii);
     }
     draw_content(cx, view, world);
     if clip_path.is_some() {

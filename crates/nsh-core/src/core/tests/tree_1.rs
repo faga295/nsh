@@ -1456,8 +1456,8 @@ fn logical_and_physical_sides_follow_declaration_order_in_ltr_and_rtl() {
         [0.0, 0.0, 0.0, 2.0]
     );
     assert_eq!(v.borders.colors[3], blue);
-    assert_eq!(v.radii().top_left, px(3.0));
-    assert_eq!(v.radii().top_right, px(0.0));
+    assert_eq!(v.radii().top_left.width, px(3.0));
+    assert_eq!(v.radii().top_right.width, px(0.0));
 
     apply(
         &mut c,
@@ -1473,8 +1473,8 @@ fn logical_and_physical_sides_follow_declaration_order_in_ltr_and_rtl() {
     );
     assert_eq!(v.borders.colors[1], red);
     assert_eq!(v.borders.colors[3], blue);
-    assert_eq!(v.radii().top_left, px(3.0));
-    assert_eq!(v.radii().top_right, px(12.0));
+    assert_eq!(v.radii().top_left.width, px(3.0));
+    assert_eq!(v.radii().top_right.width, px(12.0));
 
     // 3. `border-s-current border-[#0000ff]` clears BorderStartColor's currentColor bit,
     //    and `border-[#0000ff]` + inline `borderStartWidth: 2` keeps blue instead of black.

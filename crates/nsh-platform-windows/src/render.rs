@@ -428,7 +428,7 @@ impl<'a> DrawCx<'a> {
             matrix,
             size: size_px,
             clip,
-            radii: radii.to_array().map(|r| r.0 * s),
+            radii: radii.to_array().map(|r| (r.width.0 * s, r.height.0 * s)),
             continuous: radii.continuous,
             alpha: self.alpha,
         })
@@ -826,7 +826,7 @@ const GEOMETRY_CACHE_RNG_SEED: u32 = 0x9E37_79B9;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct GeometryKey {
     size: [u32; 2],
-    radii: [u32; 4],
+    radii: [[u32; 2]; 4],
     continuous: bool,
     kind: GeometryKind,
 }
@@ -1007,7 +1007,7 @@ fn build_rounded_geometry(
     rect: Bounds<Points>,
     radii: CornerRadii,
 ) -> Option<ID2D1Geometry> {
-    if let Some(radius) = crate::decor::uniform_radius(radii) {
+    if let Some((rx, ry)) = crate::decor::uniform_radius(radii) {
         let rr = D2D1_ROUNDED_RECT {
             rect: rect_f(
                 rect.origin.x.0,
@@ -1015,8 +1015,8 @@ fn build_rounded_geometry(
                 rect.size.width.0,
                 rect.size.height.0,
             ),
-            radiusX: radius,
-            radiusY: radius,
+            radiusX: rx,
+            radiusY: ry,
         };
         // SAFETY: COM calls on the live factory.
         unsafe { gfx.factory.CreateRoundedRectangleGeometry(&rr) }
@@ -1065,7 +1065,9 @@ pub(crate) fn cached_geometry(
 ) -> Option<ID2D1Geometry> {
     let key = GeometryKey {
         size: [norm_bits(size.width.0), norm_bits(size.height.0)],
-        radii: radii.to_array().map(|r| norm_bits(r.0)),
+        radii: radii
+            .to_array()
+            .map(|r| [norm_bits(r.width.0), norm_bits(r.height.0)]),
         continuous: radii.continuous,
         kind,
     };
@@ -3610,7 +3612,7 @@ mod tests {
         let at = shown[0];
         assert_eq!(at.size, (100, 50));
         assert_eq!((at.matrix.M31, at.matrix.M32), (10.0, 20.0));
-        assert_eq!(at.radii, [12.0; 4]);
+        assert_eq!(at.radii, [(12.0, 12.0); 4]);
         assert_eq!(at.alpha, 1.0);
     }
 

@@ -284,6 +284,57 @@ fn view_styles_scale_their_lengths() {
     assert_eq!(ops[1].value, 10.0);
 }
 
+#[test]
+fn percentage_border_radius_is_not_scaled() {
+    let mut c = approx();
+    at_ratio(&mut c, 2.0, 1.25);
+    c.set_ui_scale(1.25);
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 2,
+                tag: Tag::View,
+            },
+            style_op(
+                2,
+                &[
+                    ("width", StyleValue::Number(100.0)),
+                    ("height", StyleValue::Number(40.0)),
+                    ("borderRadius", StyleValue::Str("25%")),
+                    ("borderTopLeftRadius", StyleValue::Number(10.0)),
+                    ("borderTopRightRadius", StyleValue::Str("50%")),
+                ],
+            ),
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 2,
+                before: None,
+            },
+        ],
+    );
+    let batch = c.commit().unwrap();
+    let style = batch
+        .items
+        .iter()
+        .find_map(|i| match i {
+            MountItem::ViewStyle { id: 2, style } => Some(style.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let percentage = crate::geometry::percentage;
+    // Fixed points scale with the UI scale; percentages do not.
+    assert_eq!(style.border_radius, px(0.0));
+    assert_eq!(style.border_radius_fraction, percentage(0.25));
+    assert_eq!(style.corner_radius.top_left, Some(px(12.5)));
+    assert_eq!(style.corner_radius_fraction.top_left, Some(percentage(0.0)));
+    assert_eq!(style.corner_radius.top_right, Some(px(0.0)));
+    assert_eq!(
+        style.corner_radius_fraction.top_right,
+        Some(percentage(0.5))
+    );
+}
+
 /// The font size of text `id` sent in `batch`.
 fn font_size(batch: &MountBatch, id: NodeId) -> Option<f32> {
     batch.items.iter().find_map(|i| match i {

@@ -1532,6 +1532,14 @@ fn valid(decls: Vec<Decl>) -> Option<Vec<Decl>> {
         PropertyValue::Number(n) => n.0 < 0.0,
         PropertyValue::Points(p) => p.0 < 0.0,
         PropertyValue::OptPoints(p) => p.is_some_and(|p| p.0 < 0.0),
+        PropertyValue::CornerRadius(r) => match r {
+            DefiniteLength::Absolute(a) => a.to_points(REM_SIZE).0 < 0.0,
+            DefiniteLength::Fraction(f) => f.0 < 0.0,
+        },
+        PropertyValue::OptCornerRadius(r) => r.is_some_and(|r| match r {
+            DefiniteLength::Absolute(a) => a.to_points(REM_SIZE).0 < 0.0,
+            DefiniteLength::Fraction(f) => f.0 < 0.0,
+        }),
         PropertyValue::FontSize(p, em) => {
             p.is_some_and(|p| p.0 < 0.0) || em.is_some_and(|e| e.0 < 0.0)
         }
@@ -3281,15 +3289,48 @@ fn size(theme: &Theme, v: &str, key: StyleKey, width: bool) -> Option<Vec<Decl>>
 }
 
 fn radius(theme: &Theme, v: &str, keys: &[StyleKey]) -> Option<Vec<Decl>> {
-    let r = match v {
-        "none" => 0.0,
-        "full" => 9999.0,
+    let value = match v {
+        "none" => DefiniteLength::from(px(0.0)),
+        "full" => DefiniteLength::from(px(9999.0)),
         v => match theme.radius.get(v) {
-            Some(r) => theme.tokens().step("radius", v).unwrap_or(*r),
-            None => class_length(theme, &arbitrary(v)?)?,
+            Some(r) => DefiniteLength::from(px(theme.tokens().step("radius", v).unwrap_or(*r))),
+            None => {
+                let a = arbitrary(v)?;
+                let (kind, raw) = hint(&a);
+                let raw = raw.trim();
+                match kind {
+                    Some("percentage") => {
+                        let p = raw
+                            .strip_suffix('%')
+                            .and_then(css::number)
+                            .filter(|p| p.is_finite() && *p >= 0.0)?;
+                        DefiniteLength::Fraction(percentage(p / 100.0))
+                    }
+                    Some("length") => {
+                        let l = class_length(theme, raw).filter(|l| l.is_finite() && *l >= 0.0)?;
+                        DefiniteLength::from(px(l))
+                    }
+                    Some(_) => return None,
+                    None if raw.ends_with('%') => {
+                        let p = raw
+                            .strip_suffix('%')
+                            .and_then(css::number)
+                            .filter(|p| p.is_finite() && *p >= 0.0)?;
+                        DefiniteLength::Fraction(percentage(p / 100.0))
+                    }
+                    None => {
+                        let l = class_length(theme, raw).filter(|l| l.is_finite() && *l >= 0.0)?;
+                        DefiniteLength::from(px(l))
+                    }
+                }
+            }
         },
     };
-    Some(keys.iter().map(|k| setn(*k, r)).collect())
+    let mut decls = Vec::with_capacity(keys.len());
+    for &key in keys {
+        decls.push(Decl::Set(key, key.length_value(value.into()).ok()?));
+    }
+    Some(decls)
 }
 
 /// The sides and corners of `rounded-<side>-<step>`.

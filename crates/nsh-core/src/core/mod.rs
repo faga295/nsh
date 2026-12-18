@@ -5836,11 +5836,15 @@ impl<M: TextEngine> Core<M> {
             });
         let node = &self.nodes[key as usize];
         let view = &node.view_style;
-        let c = view.corner_radius;
-        let radius = [c.top_left, c.top_right, c.bottom_right, c.bottom_left]
+        let mut radius = view
+            .corner_specs()
+            .to_array()
             .into_iter()
-            .map(|r| r.unwrap_or(view.border_radius).0)
+            .map(|(p, _)| p.0)
             .fold(0.0, f32::max);
+        if view.has_percentage_radii() {
+            radius = radius.max(1.0);
+        }
         let w = view.borders.widths;
         let border_color = [w.top, w.right, w.bottom, w.left]
             .iter()

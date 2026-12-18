@@ -13,8 +13,8 @@
 //! largest); a `<text>` with different radii is masked.
 
 use nsh_core::{
-    BorderStyle, Borders, Color, CornerRadii, ImageRendering, ObjectPosition, ResizeMode,
-    ViewStyle,
+    BorderStyle, Borders, Color, CornerRadii, Corners, Edges, ImageRendering, ObjectPosition,
+    ResizeMode, ViewStyle,
     geometry::{px, size},
 };
 use nsh_platform_apple::border_parts::parts_path;
@@ -538,11 +538,7 @@ impl Decor {
         let bounds = view.bounds();
         let (w, h) = (bounds.size.width as f32, bounds.size.height as f32);
         let local = CGRect::new(CGPoint::ZERO, bounds.size);
-        // Scaling all radii by one factor keeps shared radii shared, so the
-        // layer's own (self-clamping) radius needs no size: views without
-        // paths are not reshaped on resize.
-        let raw = style.radii();
-        let radii = raw.fit(size(px(w), px(h)));
+        let radii = style.radii_for(size(px(w), px(h)));
         let borders = &style.borders;
         // Sides that differ are drawn as colored rings; equal sides by the
         // layer's border or a stroke.
@@ -557,10 +553,15 @@ impl Decor {
         // Corners sharing one radius are drawn by the layer itself. Scroll
         // views always do so (their sublayers scroll): the largest radius
         // stands in for the others.
-        let shared = raw.shared().map(|r| r.0).or_else(|| {
-            (kind == Kind::Scroll).then(|| raw.to_array().into_iter().fold(0.0, |m, r| r.0.max(m)))
+        let shared = radii.shared().map(|r| r.0).or_else(|| {
+            (kind == Kind::Scroll).then(|| {
+                radii
+                    .to_array()
+                    .into_iter()
+                    .fold(0.0f32, |m, r| m.max(r.width.0.min(r.height.0)))
+            })
         });
-        let corners = corner_mask(&raw);
+        let corners = corner_mask(&radii);
         let outside = crate::visual::draws_outside(style);
         // A clip path's mask takes the view's own layer, so the children
         // clip in the content view.
@@ -578,9 +579,10 @@ impl Decor {
         // gets its background from the same outline, so none shows outside.
         // A backdrop blur is a subview, above the layer's own background:
         // the background moves to a fill layer above the blur.
-        let fill =
-            (shared.is_none() || (raw.continuous && stroke) || crate::visual::has_backdrop(style))
-                && kind != Kind::Text;
+        let fill = (shared.is_none()
+            || (radii.continuous && stroke)
+            || crate::visual::has_backdrop(style))
+            && kind != Kind::Text;
         let mask = shared.is_none() && (style.overflow_hidden || kind == Kind::Text) && !content;
 
         self.sized = kind == Kind::Image
@@ -590,7 +592,9 @@ impl Decor {
             || ring
             || style.effects.is_some()
             || style.glass_effect != nsh_core::GlassEffect::None
-            || style.outline.is_visible();
+            || style.outline.is_visible()
+            || style.has_percentage_radii()
+            || (style.has_rounded_corners() && (w <= 0.0 || h <= 0.0));
 
         // Corners of the layer itself. Core Animation draws nothing for a
         // radius over half the short side (`rounded-full` is 9999): clamp
@@ -604,7 +608,7 @@ impl Decor {
         if shared.is_some_and(|r| r > 0.0 && (w == 0.0 || r >= half)) {
             self.sized = true;
         }
-        set_corners(&layer, r, corners, raw.continuous);
+        set_corners(&layer, r, corners, radii.continuous);
 
         // Background.
         match (fill, &self.fill) {
@@ -703,7 +707,7 @@ impl Decor {
                 c.setFrame(local);
                 let cl = c.layer();
                 crate::interaction::animate_geometry(&cl, ns_string!("cornerRadius"), || {
-                    set_corners(&cl, r, corners, raw.continuous);
+                    set_corners(&cl, r, corners, radii.continuous);
                 });
                 match shared {
                     Some(_) => {
@@ -752,7 +756,7 @@ impl Decor {
             image.setFrame(local);
             // In the same transaction as the image layer's frame.
             self.fit_contents();
-            set_corners(image, r, corners, raw.continuous);
+            set_corners(image, r, corners, radii.continuous);
             if shared.is_some() {
                 // SAFETY: clearing the mask.
                 unsafe { image.setMask(None) };
@@ -1005,11 +1009,11 @@ pub(crate) fn clip_to_box(
 ) {
     let local = CGRect::new(CGPoint::ZERO, bounds);
     let (w, h) = (bounds.width as f32, bounds.height as f32);
-    let raw = style.radii();
+    let radii = style.radii_for(size(px(w), px(h)));
     quiet(|| {
         layer.setFrame(local);
         layer.setContentsScale(scale);
-        match raw.shared() {
+        match radii.shared() {
             // One radius: the layer's own corners clip it.
             Some(r) => {
                 let half = w.min(h).max(0.0) / 2.0;
@@ -1018,7 +1022,7 @@ pub(crate) fn clip_to_box(
                 } else {
                     r.0
                 };
-                set_corners(layer, r as CGFloat, corner_mask(&raw), raw.continuous);
+                set_corners(layer, r as CGFloat, corner_mask(&radii), radii.continuous);
                 layer.setMasksToBounds(true);
                 // SAFETY: clearing the mask.
                 unsafe { layer.setMask(None) };
@@ -1026,9 +1030,9 @@ pub(crate) fn clip_to_box(
             }
             // Different radii: a shape of them.
             None => {
-                set_corners(layer, 0.0, corner_mask(&raw), raw.continuous);
+                set_corners(layer, 0.0, corner_mask(&radii), radii.continuous);
                 layer.setMasksToBounds(false);
-                let shape = shape_mask(mask, local, raw.fit(size(px(w), px(h))));
+                let shape = shape_mask(mask, local, radii);
                 // SAFETY: a mask layer owned by the caller's `mask`.
                 unsafe { layer.setMask(Some(&shape)) };
             }
@@ -1058,7 +1062,7 @@ pub(crate) fn corner_mask(radii: &CornerRadii) -> CACornerMask {
     ];
     let rounded = all
         .iter()
-        .filter(|(r, _)| r.0 > 0.0)
+        .filter(|(r, _)| r.width.0 > 0.0 && r.height.0 > 0.0)
         .fold(CACornerMask::empty(), |m, &(_, c)| m | c);
     if rounded.is_empty() {
         CACornerMask::all()
@@ -1093,15 +1097,16 @@ fn ring_path(rect: CGRect, radii: CornerRadii, widths: [CGFloat; 4]) -> CFRetain
     if inner.size.width <= 0.0 || inner.size.height <= 0.0 {
         return path;
     }
-    let [tl, tr, br, bl] = radii.to_array().map(|r| r.0 as CGFloat);
+    let inner_radii = radii.inset_edges(Edges {
+        top: px(top as f32),
+        right: px(right as f32),
+        bottom: px(bottom as f32),
+        left: px(left as f32),
+    });
     // (horizontal, vertical) radii of each inner corner.
-    let corner = |r: CGFloat, h: CGFloat, v: CGFloat| ((r - h).max(0.0), (r - v).max(0.0));
-    let corners = [
-        corner(tl, left, top),
-        corner(tr, right, top),
-        corner(br, right, bottom),
-        corner(bl, left, bottom),
-    ];
+    let corners = inner_radii
+        .to_array()
+        .map(|c| (c.width.0 as CGFloat, c.height.0 as CGFloat));
     add_outline(&path, inner, corners, radii.continuous, false);
     path
 }
@@ -1130,12 +1135,14 @@ pub(crate) fn outline(view: &UIView) -> Retained<UIBezierPath> {
     let masked = layer.maskedCorners();
     let at = |corner: CACornerMask| if masked.contains(corner) { r } else { px(0.0) };
     let radii = CornerRadii {
-        top_left: at(CACornerMask::LayerMinXMinYCorner),
-        top_right: at(CACornerMask::LayerMaxXMinYCorner),
-        bottom_right: at(CACornerMask::LayerMaxXMaxYCorner),
-        bottom_left: at(CACornerMask::LayerMinXMaxYCorner),
         // SAFETY: an immutable Core Animation constant.
         continuous: *layer.cornerCurve() == *unsafe { kCACornerCurveContinuous },
+        ..CornerRadii::circular(Corners {
+            top_left: at(CACornerMask::LayerMinXMinYCorner),
+            top_right: at(CACornerMask::LayerMaxXMinYCorner),
+            bottom_right: at(CACornerMask::LayerMaxXMaxYCorner),
+            bottom_left: at(CACornerMask::LayerMinXMaxYCorner),
+        })
     };
     UIBezierPath::bezierPathWithCGPath(&rounded(view.bounds(), radii))
 }
@@ -1150,7 +1157,9 @@ pub(crate) fn rounded(rect: CGRect, radii: CornerRadii) -> CFRetained<CGMutableP
 /// Adds a rectangle with the corners `radii` to `path`, counterclockwise
 /// with `reverse` (a hole under the non-zero rule).
 pub(crate) fn add_rounded(path: &CGMutablePath, rect: CGRect, radii: CornerRadii, reverse: bool) {
-    let corners = radii.to_array().map(|r| (r.0 as CGFloat, r.0 as CGFloat));
+    let corners = radii
+        .to_array()
+        .map(|r| (r.width.0 as CGFloat, r.height.0 as CGFloat));
     add_outline(path, rect, corners, radii.continuous, reverse);
 }
 

@@ -41,9 +41,9 @@ mod gradient;
 pub(crate) mod shape;
 
 use gpui::{BoxShadow, point, px};
-use nsh_core::{BorderStyle, Borders, Color, Filter, Outline, ViewKind};
+use nsh_core::{BorderStyle, Borders, Color, CornerRadii, Filter, Outline, Points, ViewKind};
 
-use self::shape::{Pt, circular, clip_convex, grown, padding_box, rounded, side_quads};
+use self::shape::{Pt, clip_convex, from_radii, padding_box, rounded, side_quads};
 use crate::{
     geom::{Mat4, rect},
     render::{DrawCx, border_quad, corners, edges, fits},
@@ -230,11 +230,11 @@ fn with_alpha(c: Color, a: f32) -> Color {
 
 /// Draws an outer shadow of the `w` x `h` box with `radii` (current
 /// coordinates).
-fn outer_shadow(cx: &mut DrawCx<'_>, w: f32, h: f32, radii: [f32; 4], spec: &ShadowSpec) {
+fn outer_shadow(cx: &mut DrawCx<'_>, w: f32, h: f32, radii: CornerRadii, spec: &ShadowSpec) {
     if spec.color.is_transparent() || cx.culled() {
         return;
     }
-    if cx.axis_aligned() {
+    if cx.axis_aligned() && radii.is_circular() && cx.rounded_clip_is_compatible() {
         let k = cx.transform_scale();
         let shadows = [BoxShadow {
             color: cx.color(spec.color),
@@ -244,7 +244,8 @@ fn outer_shadow(cx: &mut DrawCx<'_>, w: f32, h: f32, radii: [f32; 4], spec: &Sha
             inset: false,
         }];
         let b = cx.rect(0.0, 0.0, w, h);
-        let c = corners(radii, k);
+        let circular = radii.to_array().map(|r| r.width.0.min(r.height.0).max(0.0));
+        let c = corners(circular, k);
         cx.paint(|window, _| window.paint_drop_shadows(b, c, &shadows));
         return;
     }
@@ -260,7 +261,7 @@ fn outer_shadow(cx: &mut DrawCx<'_>, w: f32, h: f32, radii: [f32; 4], spec: &Sha
         }
         let shape = rounded(
             rect(spec.dx - s, spec.dy - s, sw, sh),
-            circular(radii.map(|r| grown(r, s))),
+            from_radii(radii.outset(Points(s))),
             px_per,
         );
         cx.fill_contours(&[shape], color);
@@ -273,7 +274,7 @@ fn inset_shadow(
     cx: &mut DrawCx<'_>,
     w: f32,
     h: f32,
-    radii: [f32; 4],
+    radii: CornerRadii,
     widths: [f32; 4],
     spec: &ShadowSpec,
 ) {
@@ -284,7 +285,7 @@ fn inset_shadow(
     if padding.size.width.0 <= 0.0 || padding.size.height.0 <= 0.0 {
         return;
     }
-    if cx.axis_aligned() {
+    if cx.axis_aligned() && radii.is_circular() && cx.rounded_clip_is_compatible() {
         let k = cx.transform_scale();
         let shadows = [BoxShadow {
             color: cx.color(spec.color),
@@ -503,7 +504,7 @@ fn shared_color(b: &Borders) -> Option<Color> {
 }
 
 /// The borders of a `w` x `h` box with `radii`.
-fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: [f32; 4]) {
+fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: CornerRadii) {
     let shared = shared_color(b);
     let widths = b.widths.to_array().map(|w| w.0);
     let uniform_width = widths.iter().all(|&x| x == widths[0]);
@@ -515,11 +516,15 @@ fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: [f32; 4
     };
     let k = cx.transform_scale();
     let bounds = cx.rect(0.0, 0.0, w, h);
-    let quad_fits = cx.axis_aligned() && fits(bounds, corners(radii, k));
+    let circular = radii.to_array().map(|r| r.width.0.min(r.height.0).max(0.0));
+    let quad_fits = cx.axis_aligned()
+        && radii.is_circular()
+        && cx.rounded_clip_is_compatible()
+        && fits(bounds, corners(circular, k));
     if let (Some(color), Some(style), true) = (shared, quad_style, quad_fits) {
         let quad = border_quad(
             bounds,
-            corners(radii, k),
+            corners(circular, k),
             edges(widths, k),
             cx.color(color),
             style,
@@ -580,14 +585,14 @@ fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: [f32; 4
 
 /// The outline: outside the border box by its offset; rounded corners
 /// follow the border radius outwards, square ones stay square.
-fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4]) {
+fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: CornerRadii) {
     let (width, off) = (o.width.0, o.offset.0);
     let d = off + width;
     let (ow, oh) = (w + 2.0 * d, h + 2.0 * d);
     if ow <= 0.0 || oh <= 0.0 {
         return;
     }
-    let outer_radii = radii.map(|r| grown(r, d));
+    let outer_radii = radii.outset(Points(d));
     let quad_style = match o.style {
         BorderStyle::Solid => Some(gpui::BorderStyle::Solid),
         BorderStyle::Dashed => Some(gpui::BorderStyle::Dashed),
@@ -595,11 +600,17 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
     };
     let k = cx.transform_scale();
     let bounds = cx.rect(-d, -d, ow, oh);
-    let quad_fits = cx.axis_aligned() && fits(bounds, corners(outer_radii, k));
+    let outer_circular = outer_radii
+        .to_array()
+        .map(|r| r.width.0.min(r.height.0).max(0.0));
+    let quad_fits = cx.axis_aligned()
+        && radii.is_circular()
+        && cx.rounded_clip_is_compatible()
+        && fits(bounds, corners(outer_circular, k));
     if let (Some(style), true) = (quad_style, quad_fits) {
         let quad = border_quad(
             bounds,
-            corners(outer_radii, k),
+            corners(outer_circular, k),
             edges([width; 4], k),
             cx.color(o.color),
             style,
@@ -609,12 +620,16 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
     }
     let px_per = pixels(cx);
     if o.style == BorderStyle::Solid {
-        let mut contours = vec![rounded(rect(-d, -d, ow, oh), circular(outer_radii), px_per)];
+        let mut contours = vec![rounded(
+            rect(-d, -d, ow, oh),
+            from_radii(outer_radii),
+            px_per,
+        )];
         let inner = rect(-off, -off, w + 2.0 * off, h + 2.0 * off);
         if inner.size.width.0 > 0.0 && inner.size.height.0 > 0.0 {
             contours.push(rounded(
                 inner,
-                circular(radii.map(|r| grown(r, off))),
+                from_radii(radii.outset(Points(off))),
                 px_per,
             ));
         }
@@ -624,7 +639,7 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
     let half = width / 2.0;
     let line = rounded(
         rect(-d + half, -d + half, ow - width, oh - width),
-        circular(radii.map(|r| grown(r, d - half))),
+        from_radii(radii.outset(Points(d - half))),
         px_per,
     );
     let contours: Vec<Vec<Pt>> = if o.style == BorderStyle::Dotted {

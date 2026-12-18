@@ -148,39 +148,37 @@ impl ClipInset {
         let (rect, radii) = self.resolve(size);
         let (x0, y0) = (rect.origin.x.0, rect.origin.y.0);
         let (x1, y1) = (x0 + rect.size.width.0, y0 + rect.size.height.0);
-        let (tl, tr, br, bl) = (
-            radii.top_left.0,
-            radii.top_right.0,
-            radii.bottom_right.0,
-            radii.bottom_left.0,
-        );
+        let tl = (radii.top_left.width.0, radii.top_left.height.0);
+        let tr = (radii.top_right.width.0, radii.top_right.height.0);
+        let br = (radii.bottom_right.width.0, radii.bottom_right.height.0);
+        let bl = (radii.bottom_left.width.0, radii.bottom_left.height.0);
         let p = |x: f32, y: f32| point(Points(x), Points(y));
         let c =
             |c1: Point<Points>, c2: Point<Points>, to: Point<Points>| Segment::Cubic([c1, c2, to]);
-        out(Segment::Move(p(x0 + tl, y0)));
-        out(Segment::Line(p(x1 - tr, y0)));
+        out(Segment::Move(p(x0 + tl.0, y0)));
+        out(Segment::Line(p(x1 - tr.0, y0)));
         out(c(
-            p(x1 - tr + K * tr, y0),
-            p(x1, y0 + tr - K * tr),
-            p(x1, y0 + tr),
+            p(x1 - tr.0 + K * tr.0, y0),
+            p(x1, y0 + tr.1 - K * tr.1),
+            p(x1, y0 + tr.1),
         ));
-        out(Segment::Line(p(x1, y1 - br)));
+        out(Segment::Line(p(x1, y1 - br.1)));
         out(c(
-            p(x1, y1 - br + K * br),
-            p(x1 - br + K * br, y1),
-            p(x1 - br, y1),
+            p(x1, y1 - br.1 + K * br.1),
+            p(x1 - br.0 + K * br.0, y1),
+            p(x1 - br.0, y1),
         ));
-        out(Segment::Line(p(x0 + bl, y1)));
+        out(Segment::Line(p(x0 + bl.0, y1)));
         out(c(
-            p(x0 + bl - K * bl, y1),
-            p(x0, y1 - bl + K * bl),
-            p(x0, y1 - bl),
+            p(x0 + bl.0 - K * bl.0, y1),
+            p(x0, y1 - bl.1 + K * bl.1),
+            p(x0, y1 - bl.1),
         ));
-        out(Segment::Line(p(x0, y0 + tl)));
+        out(Segment::Line(p(x0, y0 + tl.1)));
         out(c(
-            p(x0, y0 + tl - K * tl),
-            p(x0 + tl - K * tl, y0),
-            p(x0 + tl, y0),
+            p(x0, y0 + tl.1 - K * tl.1),
+            p(x0 + tl.0 - K * tl.0, y0),
+            p(x0 + tl.0, y0),
         ));
         out(Segment::Close);
     }
@@ -194,12 +192,12 @@ impl ClipInset {
         if !(x >= x0 && y >= y0 && x < x1 && y < y1) {
             return false;
         }
-        // In a corner's square, the point must be within its circle.
-        let outside = |r: Points, cx: f32, cy: f32, beyond_x: bool, beyond_y: bool| {
-            let r = r.0;
-            r > 0.0 && beyond_x && beyond_y && {
-                let (dx, dy) = (x - cx, y - cy);
-                dx * dx + dy * dy > r * r
+        // In a corner's rectangle, the point must be within its ellipse.
+        let outside = |r: Size<Points>, cx: f32, cy: f32, beyond_x: bool, beyond_y: bool| {
+            let (rx, ry) = (r.width.0, r.height.0);
+            rx > 0.0 && ry > 0.0 && beyond_x && beyond_y && {
+                let (dx, dy) = ((x - cx) / rx, (y - cy) / ry);
+                dx * dx + dy * dy > 1.0
             }
         };
         let (tl, tr, br, bl) = (
@@ -208,10 +206,31 @@ impl ClipInset {
             radii.bottom_right,
             radii.bottom_left,
         );
-        !(outside(tl, x0 + tl.0, y0 + tl.0, x < x0 + tl.0, y < y0 + tl.0)
-            || outside(tr, x1 - tr.0, y0 + tr.0, x > x1 - tr.0, y < y0 + tr.0)
-            || outside(br, x1 - br.0, y1 - br.0, x > x1 - br.0, y > y1 - br.0)
-            || outside(bl, x0 + bl.0, y1 - bl.0, x < x0 + bl.0, y > y1 - bl.0))
+        !(outside(
+            tl,
+            x0 + tl.width.0,
+            y0 + tl.height.0,
+            x < x0 + tl.width.0,
+            y < y0 + tl.height.0,
+        ) || outside(
+            tr,
+            x1 - tr.width.0,
+            y0 + tr.height.0,
+            x > x1 - tr.width.0,
+            y < y0 + tr.height.0,
+        ) || outside(
+            br,
+            x1 - br.width.0,
+            y1 - br.height.0,
+            x > x1 - br.width.0,
+            y > y1 - br.height.0,
+        ) || outside(
+            bl,
+            x0 + bl.width.0,
+            y1 - bl.height.0,
+            x < x0 + bl.width.0,
+            y > y1 - bl.height.0,
+        ))
     }
 
     /// The inset `t` of the way from `self` to `to`, edge by edge and
@@ -1673,7 +1692,10 @@ mod tests {
         let (rect, radii) = pill.resolve(box_);
         assert_eq!(rect, at(0.0, 40.0, 200.0, 60.0));
         assert!(
-            radii.to_array().iter().all(|r| (r.0 - 30.0).abs() < 1e-4),
+            radii
+                .to_array()
+                .iter()
+                .all(|r| (r.width.0 - 30.0).abs() < 1e-4 && (r.height.0 - 30.0).abs() < 1e-4),
             "{radii:?}"
         );
     }

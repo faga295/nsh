@@ -87,9 +87,9 @@ pub struct Placement {
     pub size: (i32, i32),
     /// What its clipping ancestors leave visible (window pixels).
     pub clip: D2D_RECT_F,
-    /// Its own corner radii in pixels (clockwise from the top left) when
-    /// it clips its content, else zeros.
-    pub radii: [f32; 4],
+    /// Its own corner radii in pixels (clockwise from the top left), as
+    /// horizontal and vertical radii, when it clips its content, else zeros.
+    pub radii: [(f32, f32); 4],
     pub(crate) continuous: bool,
     /// The opacity it is drawn with (its own and its ancestors').
     pub alpha: f32,
@@ -653,15 +653,15 @@ impl Portal {
             let _ = c.SetTop2(0.0);
             let _ = c.SetRight2(w);
             let _ = c.SetBottom2(h);
-            let [tl, tr, br, bl] = p.radii;
-            let _ = c.SetTopLeftRadiusX2(tl);
-            let _ = c.SetTopLeftRadiusY2(tl);
-            let _ = c.SetTopRightRadiusX2(tr);
-            let _ = c.SetTopRightRadiusY2(tr);
-            let _ = c.SetBottomRightRadiusX2(br);
-            let _ = c.SetBottomRightRadiusY2(br);
-            let _ = c.SetBottomLeftRadiusX2(bl);
-            let _ = c.SetBottomLeftRadiusY2(bl);
+            let [(tl_x, tl_y), (tr_x, tr_y), (br_x, br_y), (bl_x, bl_y)] = p.radii;
+            let _ = c.SetTopLeftRadiusX2(tl_x);
+            let _ = c.SetTopLeftRadiusY2(tl_y);
+            let _ = c.SetTopRightRadiusX2(tr_x);
+            let _ = c.SetTopRightRadiusY2(tr_y);
+            let _ = c.SetBottomRightRadiusX2(br_x);
+            let _ = c.SetBottomRightRadiusY2(br_y);
+            let _ = c.SetBottomLeftRadiusX2(bl_x);
+            let _ = c.SetBottomLeftRadiusY2(bl_y);
             let _ = self.outer.SetClip2(&p.clip);
             if let Ok(v) = self.outer.cast::<IDCompositionVisual3>() {
                 let _ = v.SetOpacity2(p.alpha.clamp(0.0, 1.0));
@@ -781,7 +781,7 @@ mod tests {
             matrix: Matrix3x2::translation(10.0, 10.0),
             size: (100, 50),
             clip: r(0.0, 0.0, 200.0, 120.0),
-            radii: [8.0; 4],
+            radii: [(8.0, 8.0); 4],
             continuous: false,
             alpha: 1.0,
         }
@@ -894,7 +894,7 @@ mod tests {
             matrix: Matrix3x2::translation(10.4, 20.6),
             size: (100, 50),
             clip: r(0.0, 0.0, 1.0, 1.0),
-            radii: [0.0; 4],
+            radii: [(0.0, 0.0); 4],
             continuous: false,
             alpha: 1.0,
         };

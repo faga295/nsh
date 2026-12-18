@@ -582,7 +582,9 @@ impl<M: TextEngine> Core<M> {
         let mut start = to.clone();
         start.opacity = 0.0;
         start.border_radius = old.style.border_radius;
+        start.border_radius_fraction = old.style.border_radius_fraction;
         start.corner_radius = old.style.corner_radius;
+        start.corner_radius_fraction = old.style.corner_radius_fraction;
         start.transition = None;
         let mut end = to;
         end.transition = Some(style_transition(&transition));
